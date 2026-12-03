@@ -21,6 +21,7 @@
     selectedNodeKey: null, // "n1", "pin_in", "pin_out"
     selectedEdgeIdx: -1,
     editingId: -1,
+    editingChainId: -1,
   };
 
   // DOM 요소
@@ -45,6 +46,22 @@
   const inBox = document.getElementById("in-box");
   const outBox = document.getElementById("out-box");
 
+  const chainModal = document.getElementById("chain-modal");
+  const chainModalTitle = document.getElementById("chain-modal-title");
+  const btnChainModeView = document.getElementById("btn-chain-mode-view");
+  const btnChainModeEdit = document.getElementById("btn-chain-mode-edit");
+  const chainViewPane = document.getElementById("chain-view-pane");
+  const chainEditPane = document.getElementById("chain-edit-pane");
+  const cName = document.getElementById("c-name");
+  const cDesc = document.getElementById("c-desc");
+  const cStagesBox = document.getElementById("c-stages-box");
+  const cAscii = document.getElementById("c-ascii");
+  const cInBox = document.getElementById("c-in-box");
+  const cOutBox = document.getElementById("c-out-box");
+  const btnChainSwitchEdit = document.getElementById("btn-chain-switch-edit");
+  const btnChainCancel = document.getElementById("btn-chain-cancel");
+  const btnChainApply = document.getElementById("btn-chain-apply");
+
   const pasteModal = document.getElementById("paste-modal");
   const pasteTextarea = document.getElementById("paste-textarea");
 
@@ -57,6 +74,10 @@
   let tapPortSource = null;
   let longTimer = null;
   let longTarget = null;
+  let chainMode = "view";
+  let chainDraft = null;
+  let chainDirty = false;
+  let chainFocusTimer = null;
 
   // ---------- 모델 헬퍼 ----------
 
@@ -314,10 +335,59 @@
     return dot;
   }
 
+  function makeChevronEl(st, idx, isFirst, showTooltip) {
+    const chev = document.createElement("div");
+    chev.className = `chain-chevron${isFirst ? " is-first" : ""}`;
+    chev.dataset.stageIdx = String(idx);
+
+    const inner = document.createElement("div");
+    inner.className = "chain-chevron-inner";
+
+    const top = document.createElement("div");
+    top.className = "chain-step-top";
+
+    const badge = document.createElement("span");
+    badge.className = "chain-step-idx";
+    badge.textContent = String(idx);
+
+    const nm = document.createElement("span");
+    nm.className = "chain-step-name";
+    nm.textContent = st.name || `${idx}단계`;
+
+    top.appendChild(badge);
+    top.appendChild(nm);
+    inner.appendChild(top);
+
+    if (st.ui) {
+      const uiEl = document.createElement("div");
+      uiEl.className = "chain-step-ui";
+      uiEl.textContent = `UI: ${st.ui}`;
+      inner.appendChild(uiEl);
+    }
+
+    if (showTooltip) {
+      const tip = [`[${idx}] ${st.name}`];
+      if (st.ui) {
+        tip.push(`UI: ${st.ui}`);
+      }
+      if (st.ops) {
+        tip.push(`조작: ${st.ops}`);
+      }
+      if (st.desc) {
+        tip.push(st.desc);
+      }
+      chev.title = tip.join("\n");
+    }
+
+    chev.appendChild(inner);
+    return chev;
+  }
+
   function makeNodeEl(n) {
     const el = document.createElement("div");
     const key = `n${n.id}`;
-    el.className = `graph-node${n.is_group ? " is-group" : ""}${state.selectedNodeKey === key ? " selected" : ""}`;
+    const isChain = !n.is_group && Boolean(n.is_chain);
+    el.className = `graph-node${n.is_group ? " is-group" : ""}${isChain ? " is-chain" : ""}${state.selectedNodeKey === key ? " selected" : ""}`;
     el.dataset.key = key;
     el.dataset.id = String(n.id);
     el.style.left = `${n.pos.x}px`;
@@ -327,7 +397,7 @@
     header.className = "node-header";
     const title = document.createElement("div");
     title.className = "node-title";
-    title.textContent = (n.is_group ? "▣ " : "") + n.name;
+    title.textContent = (n.is_group ? "▣ " : isChain ? "⟫ " : "") + n.name;
     header.appendChild(title);
 
     if (n.is_group) {
@@ -342,6 +412,35 @@
         openEdit(n.id);
       });
       header.appendChild(eb);
+    } else if (isChain) {
+      const hr = document.createElement("div");
+      hr.className = "node-header-right";
+
+      const stages = Array.isArray(n.stages) ? n.stages : [];
+      const stBadge = document.createElement("span");
+      stBadge.className = "chain-meta-badge";
+      stBadge.textContent = `${stages.length}단계`;
+      hr.appendChild(stBadge);
+
+      if (n.ascii_format) {
+        const ascBadge = document.createElement("span");
+        ascBadge.className = "chain-meta-badge ascii";
+        ascBadge.textContent = "ASCII";
+        hr.appendChild(ascBadge);
+      }
+
+      const eb = document.createElement("button");
+      eb.className = "node-edit-btn";
+      eb.type = "button";
+      eb.textContent = "✎";
+      eb.title = "연쇄노드 편집";
+      eb.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      eb.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openChainModal(n.id, "edit", -1);
+      });
+      hr.appendChild(eb);
+      header.appendChild(hr);
     }
     el.appendChild(header);
 
@@ -352,13 +451,34 @@
       el.appendChild(desc);
     }
 
+    if (isChain) {
+      const stages = Array.isArray(n.stages) ? n.stages : [];
+      if (stages.length > 0) {
+        const strip = document.createElement("div");
+        strip.className = "chain-strip";
+        for (let i = 0; i < stages.length; i++) {
+          strip.appendChild(makeChevronEl(stages[i], i, i === 0, true));
+        }
+        el.appendChild(strip);
+      } else {
+        const emptyMsg = document.createElement("div");
+        emptyMsg.className = "chain-strip-empty";
+        emptyMsg.textContent = "더블클릭하거나 ✎를 눌러 단계와 ASCII 구조를 추가하세요";
+        el.appendChild(emptyMsg);
+      }
+    }
+
     const body = document.createElement("div");
     body.className = "node-body";
     const rows = Math.max(n.ins.length, n.outs.length);
     if (rows === 0) {
-      const sp = document.createElement("div");
-      sp.className = "node-spacer";
-      body.appendChild(sp);
+      if (isChain) {
+        body.classList.add("is-empty");
+      } else {
+        const sp = document.createElement("div");
+        sp.className = "node-spacer";
+        body.appendChild(sp);
+      }
     }
     for (let i = 0; i < rows; i++) {
       const row = document.createElement("div");
@@ -397,6 +517,8 @@
       cancelLongPress();
       if (n.is_group) {
         enterScope(n.id);
+      } else if (isChain) {
+        openChainModal(n.id, "view", -1);
       } else {
         openEdit(n.id);
       }
@@ -410,6 +532,10 @@
       cancelLongPress();
       if (n.is_group) {
         enterScope(n.id);
+      } else if (isChain) {
+        const chev = ev.target.closest(".chain-chevron");
+        const stIdx = chev ? Number(chev.dataset.stageIdx) : -1;
+        openChainModal(n.id, "view", Number.isFinite(stIdx) ? stIdx : -1);
       } else {
         openEdit(n.id);
       }
@@ -1119,7 +1245,33 @@
     openEdit(n.id);
   }
 
-  function addPortRow(box, uid, pname, pdesc, focus) {
+  function addChain() {
+    const vw = viewport.clientWidth || 800;
+    const vh = viewport.clientHeight || 500;
+    const pos = {
+      x: (state.scroll.x + vw * 0.5) / state.zoom - 220,
+      y: (state.scroll.y + vh * 0.5) / state.zoom - 70,
+    };
+    const n = ArchFormat.makeNode(
+      state.nextId,
+      uniqueName("Chain", -1, state.cur),
+      state.cur
+    );
+    n.pos = pos;
+    n.is_chain = true;
+    n.stages = [
+      { name: "0단계", ui: "", ops: "", desc: "" },
+      { name: "1단계", ui: "", ops: "", desc: "" },
+    ];
+    n.transitions = [{ up: "", down: "" }];
+    state.nextId += 1;
+    state.nodes.push(n);
+    rebuild();
+    commit();
+    openChainModal(n.id, "edit", -1);
+  }
+
+  function addPortRow(box, uid, pname, pdesc, focus, onRemove) {
     const row = document.createElement("div");
     row.className = "edit-port-row";
     row.dataset.uid = String(uid);
@@ -1143,7 +1295,12 @@
     rm.className = "p-del";
     rm.textContent = "−";
     rm.title = "포트 삭제";
-    rm.addEventListener("click", () => row.remove());
+    rm.addEventListener("click", () => {
+      row.remove();
+      if (onRemove) {
+        onRemove();
+      }
+    });
 
     row.appendChild(ne);
     row.appendChild(de);
@@ -1152,6 +1309,29 @@
     if (focus) {
       ne.focus();
     }
+  }
+
+  function previewPortRows(box) {
+    const res = [];
+    const used = new Set();
+    for (const row of box.children) {
+      const rawName = row.querySelector(".p-name").value;
+      let nm = ArchFormat.cleanPort(rawName);
+      if (nm === "") {
+        continue;
+      }
+      const base = nm;
+      let k = 2;
+      while (used.has(nm)) {
+        nm = `${base}_${k}`;
+        k += 1;
+      }
+      used.add(nm);
+      const uid = Number(row.dataset.uid);
+      const desc = ArchFormat.cleanDesc(row.querySelector(".p-desc").value);
+      res.push({ uid: Number.isNaN(uid) ? -1 : uid, name: nm, desc: desc });
+    }
+    return res;
   }
 
   function readPortRows(box) {
@@ -1181,44 +1361,7 @@
     return res;
   }
 
-  function openEdit(id) {
-    const n = findNode(id);
-    if (!n) {
-      return;
-    }
-    state.editingId = id;
-    fName.value = n.name;
-    fDesc.value = n.desc;
-    fGroup.checked = n.is_group;
-    fGroup.disabled = hasChildren(id);
-    inBox.innerHTML = "";
-    outBox.innerHTML = "";
-    for (const p of n.ins) {
-      addPortRow(inBox, p.uid, p.name, p.desc, false);
-    }
-    for (const p of n.outs) {
-      addPortRow(outBox, p.uid, p.name, p.desc, false);
-    }
-    editModal.classList.remove("hidden");
-    setTimeout(() => fName.focus(), 20);
-  }
-
-  function closeEdit() {
-    editModal.classList.add("hidden");
-    state.editingId = -1;
-  }
-
-  function applyEdit() {
-    const n = findNode(state.editingId);
-    if (!n) {
-      closeEdit();
-      return;
-    }
-    const newIns = readPortRows(inBox);
-    const newOuts = readPortRows(outBox);
-    const nid = n.id;
-    const stillGroup = fGroup.checked || hasChildren(nid);
-
+  function pruneNodePortEdges(nid, newIns, newOuts, stillGroup) {
     state.edges = state.edges.filter((e) => {
       if (e.s === nid) {
         if (!stillGroup) {
@@ -1239,16 +1382,731 @@
       }
       return true;
     });
+  }
+
+  function openEdit(id) {
+    const n = findNode(id);
+    if (!n) {
+      return;
+    }
+    if (n.is_chain && !n.is_group) {
+      openChainModal(id, "view", -1);
+      return;
+    }
+    state.editingId = id;
+    fName.value = n.name;
+    fDesc.value = n.desc;
+    fGroup.checked = n.is_group;
+    fGroup.disabled = hasChildren(id);
+    inBox.innerHTML = "";
+    outBox.innerHTML = "";
+    for (const p of n.ins) {
+      addPortRow(inBox, p.uid, p.name, p.desc, false);
+    }
+    for (const p of n.outs) {
+      addPortRow(outBox, p.uid, p.name, p.desc, false);
+    }
+    editModal.classList.remove("hidden");
+    setTimeout(() => fName.focus(), 20);
+  }
+
+  function blurInside(modalEl) {
+    const ae = document.activeElement;
+    if (ae && modalEl.contains(ae) && typeof ae.blur === "function") {
+      ae.blur();
+    }
+  }
+
+  function closeEdit() {
+    blurInside(editModal);
+    editModal.classList.add("hidden");
+    state.editingId = -1;
+  }
+
+  function applyEdit() {
+    const n = findNode(state.editingId);
+    if (!n) {
+      closeEdit();
+      return;
+    }
+    const newIns = readPortRows(inBox);
+    const newOuts = readPortRows(outBox);
+    const nid = n.id;
+    const stillGroup = fGroup.checked || hasChildren(nid);
+
+    pruneNodePortEdges(nid, newIns, newOuts, stillGroup);
 
     n.name = uniqueName(fName.value, nid, n.parent);
     n.desc = ArchFormat.cleanDesc(fDesc.value);
     n.is_group = stillGroup;
+    if (stillGroup) {
+      n.is_chain = false;
+    }
     n.ins = newIns;
     n.outs = newOuts;
 
     closeEdit();
     rebuild();
     commit();
+  }
+
+  // ---------- 연쇄노드 열람/편집 모달 ----------
+
+  function isAnyModalOpen() {
+    return (
+      !editModal.classList.contains("hidden") ||
+      !chainModal.classList.contains("hidden") ||
+      !pasteModal.classList.contains("hidden")
+    );
+  }
+
+  function cloneChainDraft(n) {
+    ArchFormat.normalizeChain(n);
+    return {
+      name: n.name,
+      desc: n.desc,
+      ascii_format: n.ascii_format,
+      stages: n.stages.map((s) => ({
+        name: s.name,
+        ui: s.ui,
+        ops: s.ops,
+        desc: s.desc,
+      })),
+      transitions: n.transitions.map((t) => ({
+        up: t.up,
+        down: t.down,
+      })),
+      ins: n.ins.map((p) => ({ uid: p.uid, name: p.name, desc: p.desc })),
+      outs: n.outs.map((p) => ({ uid: p.uid, name: p.name, desc: p.desc })),
+    };
+  }
+
+  function markChainDirty() {
+    chainDirty = true;
+    updateChainFooter();
+  }
+
+  function syncDraftFromInputs() {
+    if (!chainDraft) {
+      return;
+    }
+    chainDraft.name = cName.value;
+    chainDraft.desc = cDesc.value;
+    chainDraft.ascii_format = cAscii.value;
+    chainDraft.ins = previewPortRows(cInBox);
+    chainDraft.outs = previewPortRows(cOutBox);
+  }
+
+  function updateChainFooter() {
+    const showEditControls = chainMode === "edit" || chainDirty;
+    btnChainSwitchEdit.classList.toggle("hidden", showEditControls);
+    btnChainApply.classList.toggle("hidden", !showEditControls);
+    btnChainCancel.textContent = showEditControls ? "취소" : "닫기";
+  }
+
+  function focusChainStageInView(idx) {
+    if (idx < 0) {
+      return;
+    }
+    const target = chainViewPane.querySelector(`#chain-view-stage-${idx}`);
+    if (!target) {
+      return;
+    }
+    if (chainFocusTimer !== null) {
+      clearTimeout(chainFocusTimer);
+      chainFocusTimer = null;
+    }
+    for (const card of chainViewPane.querySelectorAll(".chain-stage-view-card.is-focused")) {
+      card.classList.remove("is-focused");
+    }
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    target.classList.add("is-focused");
+    chainFocusTimer = setTimeout(() => {
+      target.classList.remove("is-focused");
+      chainFocusTimer = null;
+    }, 1600);
+  }
+
+  function renderChainView(focusStageIdx) {
+    chainViewPane.innerHTML = "";
+    if (!chainDraft) {
+      return;
+    }
+
+    // 1. 개요 + 외부 입출력 포트
+    const overview = document.createElement("div");
+    overview.className = "chain-overview-card";
+    const descP = document.createElement("p");
+    const cleanD = ArchFormat.cleanDesc(chainDraft.desc);
+    descP.className = `chain-overview-desc${cleanD ? "" : " muted"}`;
+    descP.textContent = cleanD || "설명이 없습니다.";
+    overview.appendChild(descP);
+
+    if (chainDraft.ins.length > 0 || chainDraft.outs.length > 0) {
+      const portsWrap = document.createElement("div");
+      portsWrap.className = "chain-ports-summary";
+      const addChips = (list, cls, dirLabel) => {
+        for (const p of list) {
+          const chip = document.createElement("span");
+          chip.className = `chain-port-chip ${cls}`;
+          if (p.desc) {
+            chip.title = p.desc;
+          }
+          const dir = document.createElement("span");
+          dir.className = "chain-port-chip-dir";
+          dir.textContent = dirLabel;
+          chip.appendChild(dir);
+          chip.appendChild(document.createTextNode(p.name));
+          portsWrap.appendChild(chip);
+        }
+      };
+      addChips(chainDraft.ins, "in", "IN");
+      addChips(chainDraft.outs, "out", "OUT");
+      overview.appendChild(portsWrap);
+    }
+    chainViewPane.appendChild(overview);
+
+    // 2. 가로 쉐브론 미니맵 (클릭 이동)
+    const stages = chainDraft.stages;
+    const flowHeader = document.createElement("div");
+    flowHeader.className = "chain-section-title";
+    const flowLbl = document.createElement("span");
+    flowLbl.textContent = `공정 흐름 (${stages.length}단계)`;
+    flowHeader.appendChild(flowLbl);
+    chainViewPane.appendChild(flowHeader);
+
+    if (stages.length > 0) {
+      const minimap = document.createElement("div");
+      minimap.className = "chain-view-minimap";
+      for (let i = 0; i < stages.length; i++) {
+        const chev = makeChevronEl(stages[i], i, i === 0, false);
+        chev.title = `${i}단계로 이동`;
+        chev.addEventListener("click", () => focusChainStageInView(i));
+        minimap.appendChild(chev);
+      }
+      chainViewPane.appendChild(minimap);
+    }
+
+    // 3. 세로 공정 및 단계 간 전환 흐름
+    const flowWrap = document.createElement("div");
+    flowWrap.className = "chain-view-flow";
+
+    if (stages.length === 0) {
+      const emptyCard = document.createElement("div");
+      emptyCard.className = "chain-overview-card";
+      const p = document.createElement("p");
+      p.className = "chain-overview-desc muted";
+      p.textContent = "등록된 단계가 없습니다. '편집' 탭에서 단계를 추가하세요.";
+      emptyCard.appendChild(p);
+      flowWrap.appendChild(emptyCard);
+    } else {
+      const addDetailBox = (parentEl, cls, label, text) => {
+        const box = document.createElement("div");
+        box.className = `chain-detail-box ${cls}`;
+        const lbl = document.createElement("div");
+        lbl.className = "chain-detail-label";
+        lbl.textContent = label;
+        const body = document.createElement("div");
+        body.className = "chain-detail-text";
+        body.textContent = text;
+        box.appendChild(lbl);
+        box.appendChild(body);
+        parentEl.appendChild(box);
+      };
+
+      for (let i = 0; i < stages.length; i++) {
+        const st = stages[i];
+        const card = document.createElement("div");
+        card.className = "chain-stage-view-card";
+        card.id = `chain-view-stage-${i}`;
+
+        const head = document.createElement("div");
+        head.className = "chain-stage-view-head";
+
+        const titleWrap = document.createElement("div");
+        titleWrap.className = "chain-stage-view-title";
+        const idxBadge = document.createElement("span");
+        idxBadge.className = "chain-step-idx";
+        idxBadge.textContent = String(i);
+        const stTitle = document.createElement("span");
+        stTitle.textContent = st.name || `${i}단계`;
+        titleWrap.appendChild(idxBadge);
+        titleWrap.appendChild(stTitle);
+        head.appendChild(titleWrap);
+
+        const cleanUi = ArchFormat.cleanDesc(st.ui);
+        if (cleanUi) {
+          const uiBadge = document.createElement("span");
+          uiBadge.className = "chain-ui-badge";
+          uiBadge.textContent = `UI: ${cleanUi}`;
+          head.appendChild(uiBadge);
+        }
+        card.appendChild(head);
+
+        const cleanOps = ArchFormat.cleanMultiline(st.ops);
+        const cleanStDesc = ArchFormat.cleanMultiline(st.desc);
+        if (cleanOps) {
+          addDetailBox(card, "ops", "달라지는 조작 / 동작", cleanOps);
+        }
+        if (cleanStDesc) {
+          addDetailBox(card, "desc", "단계 설명", cleanStDesc);
+        }
+        if (!cleanUi && !cleanOps && !cleanStDesc) {
+          const hint = document.createElement("p");
+          hint.className = "chain-overview-desc muted";
+          hint.textContent = "세부 설명이 아직 작성되지 않았습니다.";
+          card.appendChild(hint);
+        }
+        flowWrap.appendChild(card);
+
+        if (i < stages.length - 1) {
+          const tr = chainDraft.transitions[i] || { up: "", down: "" };
+          const cleanUp = ArchFormat.cleanMultiline(tr.up);
+          const cleanDown = ArchFormat.cleanMultiline(tr.down);
+          const tRow = document.createElement("div");
+          tRow.className = "chain-trans-view-row";
+
+          if (!cleanUp && !cleanDown) {
+            const emptyTrans = document.createElement("div");
+            emptyTrans.className = "chain-trans-view-empty";
+            emptyTrans.textContent = `⇅ ${i}단계 ↔ ${i + 1}단계 전환 (미작성)`;
+            tRow.appendChild(emptyTrans);
+          } else {
+            const grid = document.createElement("div");
+            grid.className = "chain-trans-grid";
+
+            const makeTransBox = (dirCls, dirTitle, text) => {
+              const b = document.createElement("div");
+              b.className = `chain-trans-box ${dirCls}`;
+              const l = document.createElement("div");
+              l.className = "chain-trans-label";
+              l.textContent = dirTitle;
+              const txt = document.createElement("div");
+              txt.className = `chain-trans-text${text ? "" : " muted"}`;
+              txt.textContent = text || "(미작성)";
+              b.appendChild(l);
+              b.appendChild(txt);
+              return b;
+            };
+
+            grid.appendChild(makeTransBox("up", `→ 올린다 (${i} → ${i + 1})`, cleanUp));
+            grid.appendChild(makeTransBox("down", `← 내린다 (${i + 1} → ${i})`, cleanDown));
+            tRow.appendChild(grid);
+          }
+          flowWrap.appendChild(tRow);
+        }
+      }
+    }
+    chainViewPane.appendChild(flowWrap);
+
+    // 4. ASCII 파일 내부 구조
+    const asciiTitle = document.createElement("div");
+    asciiTitle.className = "chain-section-title";
+    const asciiLbl = document.createElement("span");
+    asciiLbl.textContent = "파일 내부 구조 (ASCII)";
+    asciiTitle.appendChild(asciiLbl);
+    chainViewPane.appendChild(asciiTitle);
+
+    const asciiClean = ArchFormat.cleanAscii(chainDraft.ascii_format);
+    if (asciiClean !== "") {
+      const asciiBox = document.createElement("div");
+      asciiBox.className = "chain-ascii-view";
+
+      const aHead = document.createElement("div");
+      aHead.className = "chain-ascii-head";
+      const aHint = document.createElement("span");
+      aHint.className = "field-label";
+      aHint.textContent = "ASCII 레이아웃";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "mini-btn";
+      copyBtn.textContent = "ASCII 복사";
+      copyBtn.addEventListener("click", () => {
+        copyToClipboard(asciiClean, "ASCII 파일 구조가 복사되었습니다.");
+      });
+      aHead.appendChild(aHint);
+      aHead.appendChild(copyBtn);
+
+      const pre = document.createElement("pre");
+      pre.className = "chain-ascii-pre";
+      pre.textContent = asciiClean;
+
+      asciiBox.appendChild(aHead);
+      asciiBox.appendChild(pre);
+      chainViewPane.appendChild(asciiBox);
+    } else {
+      const emptyAscii = document.createElement("div");
+      emptyAscii.className = "chain-overview-card";
+      const p = document.createElement("p");
+      p.className = "chain-overview-desc muted";
+      p.textContent = "등록된 ASCII 내부 구조가 없습니다.";
+      emptyAscii.appendChild(p);
+      chainViewPane.appendChild(emptyAscii);
+    }
+
+    if (focusStageIdx >= 0) {
+      requestAnimationFrame(() => focusChainStageInView(focusStageIdx));
+    }
+  }
+
+  function focusStageNameInput(idx) {
+    requestAnimationFrame(() => {
+      const inp = cStagesBox.querySelector(`.chain-stage-edit-card[data-idx="${idx}"] .c-stage-name`);
+      if (inp) {
+        inp.focus();
+        inp.select();
+      }
+    });
+  }
+
+  function appendChainStage() {
+    if (!chainDraft) {
+      return;
+    }
+    const idx = chainDraft.stages.length;
+    chainDraft.stages.push({ name: `${idx}단계`, ui: "", ops: "", desc: "" });
+    while (chainDraft.transitions.length < Math.max(0, chainDraft.stages.length - 1)) {
+      chainDraft.transitions.push({ up: "", down: "" });
+    }
+    markChainDirty();
+    renderChainStagesEditor();
+    focusStageNameInput(idx);
+  }
+
+  function insertChainStageAt(insertIdx) {
+    if (!chainDraft) {
+      return;
+    }
+    chainDraft.stages.splice(insertIdx, 0, {
+      name: `${insertIdx}단계`,
+      ui: "",
+      ops: "",
+      desc: "",
+    });
+    chainDraft.transitions.splice(insertIdx, 0, { up: "", down: "" });
+    markChainDirty();
+    renderChainStagesEditor();
+    focusStageNameInput(insertIdx);
+  }
+
+  function moveChainStage(idx, delta) {
+    if (!chainDraft) {
+      return;
+    }
+    const target = idx + delta;
+    if (target < 0 || target >= chainDraft.stages.length) {
+      return;
+    }
+    const tmp = chainDraft.stages[idx];
+    chainDraft.stages[idx] = chainDraft.stages[target];
+    chainDraft.stages[target] = tmp;
+    markChainDirty();
+    renderChainStagesEditor();
+  }
+
+  function removeChainStage(idx) {
+    if (!chainDraft || idx < 0 || idx >= chainDraft.stages.length) {
+      return;
+    }
+    const total = chainDraft.stages.length;
+    chainDraft.stages.splice(idx, 1);
+    if (total <= 1) {
+      chainDraft.transitions = [];
+    } else if (idx === 0) {
+      chainDraft.transitions.splice(0, 1);
+    } else if (idx === total - 1) {
+      chainDraft.transitions.splice(idx - 1, 1);
+    } else {
+      const prevT = chainDraft.transitions[idx - 1] || { up: "", down: "" };
+      const nextT = chainDraft.transitions[idx] || { up: "", down: "" };
+      chainDraft.transitions.splice(idx - 1, 2, {
+        up: prevT.up || nextT.up,
+        down: nextT.down || prevT.down,
+      });
+    }
+    markChainDirty();
+    renderChainStagesEditor();
+  }
+
+  function renderChainStagesEditor() {
+    cStagesBox.innerHTML = "";
+    if (!chainDraft) {
+      return;
+    }
+    const stages = chainDraft.stages;
+    while (chainDraft.transitions.length < Math.max(0, stages.length - 1)) {
+      chainDraft.transitions.push({ up: "", down: "" });
+    }
+    chainDraft.transitions.length = Math.max(0, stages.length - 1);
+
+    if (stages.length === 0) {
+      const emptyHint = document.createElement("p");
+      emptyHint.className = "modal-hint";
+      emptyHint.textContent = "아직 단계가 없습니다. 아래 '+ 다음 단계 추가' 버튼을 눌러 시작하세요.";
+      cStagesBox.appendChild(emptyHint);
+      return;
+    }
+
+    const makeFieldGroup = (labelText, control) => {
+      const wrap = document.createElement("div");
+      wrap.className = "chain-field-group";
+      const lbl = document.createElement("label");
+      lbl.textContent = labelText;
+      wrap.appendChild(lbl);
+      wrap.appendChild(control);
+      return wrap;
+    };
+
+    const makeTextArea = (value, placeholder, rows, onInput) => {
+      const ta = document.createElement("textarea");
+      ta.className = "text-input";
+      ta.rows = rows;
+      ta.value = value;
+      ta.placeholder = placeholder;
+      ta.addEventListener("input", () => {
+        onInput(ta.value);
+        markChainDirty();
+      });
+      return ta;
+    };
+
+    for (let i = 0; i < stages.length; i++) {
+      const st = stages[i];
+      const card = document.createElement("div");
+      card.className = "chain-stage-edit-card";
+      card.dataset.idx = String(i);
+
+      const head = document.createElement("div");
+      head.className = "chain-stage-edit-head";
+
+      const badge = document.createElement("span");
+      badge.className = "chain-step-idx";
+      badge.textContent = String(i);
+
+      const nameInp = document.createElement("input");
+      nameInp.type = "text";
+      nameInp.className = "text-input c-stage-name";
+      nameInp.value = st.name;
+      nameInp.placeholder = `${i}단계 이름`;
+      nameInp.autocomplete = "off";
+      nameInp.addEventListener("input", () => {
+        st.name = nameInp.value;
+        markChainDirty();
+      });
+
+      const actions = document.createElement("div");
+      actions.className = "chain-stage-actions";
+
+      const makeActionBtn = (txt, title, cls, disabled, onClick) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `chain-icon-btn${cls ? " " + cls : ""}`;
+        b.textContent = txt;
+        b.title = title;
+        b.disabled = disabled;
+        b.addEventListener("click", onClick);
+        return b;
+      };
+
+      actions.appendChild(makeActionBtn("↑", "위로 이동", "", i === 0, () => moveChainStage(i, -1)));
+      actions.appendChild(makeActionBtn("↓", "아래로 이동", "", i === stages.length - 1, () => moveChainStage(i, 1)));
+      actions.appendChild(makeActionBtn("✕", "단계 삭제", "del", false, () => removeChainStage(i)));
+
+      head.appendChild(badge);
+      head.appendChild(nameInp);
+      head.appendChild(actions);
+      card.appendChild(head);
+
+      const grid = document.createElement("div");
+      grid.className = "chain-stage-edit-grid";
+
+      const uiInp = document.createElement("input");
+      uiInp.type = "text";
+      uiInp.className = "text-input";
+      uiInp.value = st.ui;
+      uiInp.placeholder = "예: 2D 뷰포트 UI (레이어 팔레트)";
+      uiInp.autocomplete = "off";
+      uiInp.addEventListener("input", () => {
+        st.ui = uiInp.value;
+        markChainDirty();
+      });
+      grid.appendChild(makeFieldGroup("연결 UI (이 단계에서 사용하는 화면/모드)", uiInp));
+
+      grid.appendChild(
+        makeFieldGroup(
+          "달라지는 조작 / 동작",
+          makeTextArea(
+            st.ops,
+            "예: 벡터 곡선 편집 잠금 해제, Ctrl+클릭으로 점 추가",
+            2,
+            (v) => {
+              st.ops = v;
+            }
+          )
+        )
+      );
+
+      grid.appendChild(
+        makeFieldGroup(
+          "단계 설명",
+          makeTextArea(
+            st.desc,
+            "이 단계에서 무엇을 완성하고 어떤 규칙이 적용되는지 적어주세요",
+            3,
+            (v) => {
+              st.desc = v;
+            }
+          )
+        )
+      );
+
+      card.appendChild(grid);
+      cStagesBox.appendChild(card);
+
+      if (i < stages.length - 1) {
+        const tr = chainDraft.transitions[i];
+        const tBox = document.createElement("div");
+        tBox.className = "chain-trans-edit-box";
+
+        const tHead = document.createElement("div");
+        tHead.className = "chain-trans-edit-head";
+        const tLbl = document.createElement("span");
+        tLbl.textContent = `${i}단계 ↔ ${i + 1}단계 전환`;
+        const insBtn = document.createElement("button");
+        insBtn.type = "button";
+        insBtn.className = "mini-btn";
+        insBtn.textContent = "＋ 사이에 단계 삽입";
+        insBtn.addEventListener("click", () => insertChainStageAt(i + 1));
+        tHead.appendChild(tLbl);
+        tHead.appendChild(insBtn);
+        tBox.appendChild(tHead);
+
+        const tGrid = document.createElement("div");
+        tGrid.className = "chain-trans-grid";
+        tGrid.appendChild(
+          makeFieldGroup(
+            `→ 올린다 (${i} → ${i + 1})`,
+            makeTextArea(
+              tr.up,
+              "다음 단계로 올릴 때 데이터 변환/잠금 처리",
+              2,
+              (v) => {
+                tr.up = v;
+              }
+            )
+          )
+        );
+        tGrid.appendChild(
+          makeFieldGroup(
+            `← 내린다 (${i + 1} → ${i})`,
+            makeTextArea(
+              tr.down,
+              "이전 단계로 내릴 때 경고/보존/파괴 처리",
+              2,
+              (v) => {
+                tr.down = v;
+              }
+            )
+          )
+        );
+        tBox.appendChild(tGrid);
+        cStagesBox.appendChild(tBox);
+      }
+    }
+  }
+
+  function setChainMode(mode, focusStageIdx) {
+    chainMode = mode === "edit" ? "edit" : "view";
+    const isView = chainMode === "view";
+
+    btnChainModeView.classList.toggle("active", isView);
+    btnChainModeView.setAttribute("aria-selected", isView ? "true" : "false");
+    btnChainModeEdit.classList.toggle("active", !isView);
+    btnChainModeEdit.setAttribute("aria-selected", isView ? "false" : "true");
+
+    if (isView) {
+      syncDraftFromInputs();
+      chainModalTitle.textContent = ArchFormat.clean(chainDraft ? chainDraft.name : "") || "연쇄노드";
+      renderChainView(focusStageIdx != null ? focusStageIdx : -1);
+      chainEditPane.classList.add("hidden");
+      chainViewPane.classList.remove("hidden");
+    } else {
+      chainViewPane.classList.add("hidden");
+      chainEditPane.classList.remove("hidden");
+    }
+    updateChainFooter();
+  }
+
+  function openChainModal(id, initialMode, focusStageIdx) {
+    const n = findNode(id);
+    if (!n) {
+      return;
+    }
+    state.editingChainId = id;
+    chainDraft = cloneChainDraft(n);
+    chainDirty = false;
+    chainModalTitle.textContent = chainDraft.name || "연쇄노드";
+
+    cName.value = chainDraft.name;
+    cDesc.value = chainDraft.desc;
+    cAscii.value = chainDraft.ascii_format;
+    cInBox.innerHTML = "";
+    cOutBox.innerHTML = "";
+    for (const p of chainDraft.ins) {
+      addPortRow(cInBox, p.uid, p.name, p.desc, false, markChainDirty);
+    }
+    for (const p of chainDraft.outs) {
+      addPortRow(cOutBox, p.uid, p.name, p.desc, false, markChainDirty);
+    }
+    renderChainStagesEditor();
+
+    chainModal.classList.remove("hidden");
+    setChainMode(initialMode || "view", focusStageIdx != null ? focusStageIdx : -1);
+    if (initialMode === "edit") {
+      setTimeout(() => cName.focus(), 20);
+    }
+  }
+
+  function closeChainModal() {
+    if (chainFocusTimer !== null) {
+      clearTimeout(chainFocusTimer);
+      chainFocusTimer = null;
+    }
+    blurInside(chainModal);
+    chainModal.classList.add("hidden");
+    state.editingChainId = -1;
+    chainDraft = null;
+    chainDirty = false;
+  }
+
+  function applyChainEdit() {
+    const n = findNode(state.editingChainId);
+    if (!n || !chainDraft) {
+      closeChainModal();
+      return;
+    }
+    syncDraftFromInputs();
+    const newIns = readPortRows(cInBox);
+    const newOuts = readPortRows(cOutBox);
+    const nid = n.id;
+
+    pruneNodePortEdges(nid, newIns, newOuts, false);
+
+    n.name = uniqueName(cName.value, nid, n.parent);
+    n.desc = ArchFormat.cleanDesc(cDesc.value);
+    n.is_group = false;
+    n.is_chain = true;
+    n.ins = newIns;
+    n.outs = newOuts;
+    n.stages = chainDraft.stages;
+    n.transitions = chainDraft.transitions;
+    n.ascii_format = cAscii.value;
+    ArchFormat.normalizeChain(n);
+
+    closeChainModal();
+    rebuild();
+    commit();
+    setStatus("연쇄노드가 저장되었습니다.");
   }
 
   // ---------- 히스토리 / 저장 / 불러오기 ----------
@@ -1407,6 +2265,7 @@
 
   document.getElementById("btn-add-node").addEventListener("click", () => addNode(false));
   document.getElementById("btn-add-group").addEventListener("click", () => addNode(true));
+  document.getElementById("btn-add-chain").addEventListener("click", addChain);
   document.getElementById("btn-copy-top").addEventListener("click", () => {
     copyToClipboard(serializeText(false), "구조만 복사됨 (AI용, 절취선 위쪽).");
   });
@@ -1512,8 +2371,65 @@
     }
   });
 
+  // 연쇄노드 모달 이벤트
+  btnChainModeView.addEventListener("click", () => setChainMode("view", -1));
+  btnChainModeEdit.addEventListener("click", () => setChainMode("edit", -1));
+  btnChainSwitchEdit.addEventListener("click", () => setChainMode("edit", -1));
+  document.getElementById("btn-chain-close").addEventListener("click", closeChainModal);
+  btnChainCancel.addEventListener("click", closeChainModal);
+  btnChainApply.addEventListener("click", applyChainEdit);
+  document.getElementById("btn-chain-delete").addEventListener("click", () => {
+    const id = state.editingChainId;
+    closeChainModal();
+    removeNode(id);
+    rebuild();
+    commit();
+  });
+  document.getElementById("btn-chain-add-stage-top").addEventListener("click", appendChainStage);
+  document.getElementById("btn-chain-add-stage").addEventListener("click", appendChainStage);
+  document.getElementById("btn-chain-add-in").addEventListener("click", () => {
+    addPortRow(cInBox, -1, "", "", true, markChainDirty);
+    markChainDirty();
+  });
+  document.getElementById("btn-chain-add-out").addEventListener("click", () => {
+    addPortRow(cOutBox, -1, "", "", true, markChainDirty);
+    markChainDirty();
+  });
+
+  cName.addEventListener("input", () => {
+    chainModalTitle.textContent = cName.value.trim() || "연쇄노드";
+    markChainDirty();
+  });
+  cDesc.addEventListener("input", markChainDirty);
+  cAscii.addEventListener("input", markChainDirty);
+  cInBox.addEventListener("input", markChainDirty);
+  cOutBox.addEventListener("input", markChainDirty);
+
+  cAscii.addEventListener("keydown", (ev) => {
+    if (ev.key === "Tab") {
+      ev.preventDefault();
+      const start = cAscii.selectionStart;
+      const end = cAscii.selectionEnd;
+      const val = cAscii.value;
+      cAscii.value = val.slice(0, start) + "  " + val.slice(end);
+      cAscii.selectionStart = start + 2;
+      cAscii.selectionEnd = start + 2;
+      markChainDirty();
+    }
+  });
+
+  chainModal.addEventListener("click", (ev) => {
+    if (ev.target === chainModal) {
+      if (chainDirty && !window.confirm("수정 중인 내용을 저장하지 않고 닫을까요?")) {
+        return;
+      }
+      closeChainModal();
+    }
+  });
+
   // 붙여넣기 모달 이벤트
   function closePasteModal() {
+    blurInside(pasteModal);
     pasteModal.classList.add("hidden");
   }
   document.getElementById("btn-paste-close").addEventListener("click", closePasteModal);
@@ -1542,6 +2458,10 @@
         closeEdit();
         return;
       }
+      if (!chainModal.classList.contains("hidden")) {
+        closeChainModal();
+        return;
+      }
       if (!pasteModal.classList.contains("hidden")) {
         closePasteModal();
         return;
@@ -1559,11 +2479,17 @@
       return;
     }
 
-    if (inField) {
+    const mod = ev.ctrlKey || ev.metaKey;
+    if (mod && ev.key === "Enter" && !chainModal.classList.contains("hidden") && (chainMode === "edit" || chainDirty)) {
+      ev.preventDefault();
+      applyChainEdit();
       return;
     }
 
-    const mod = ev.ctrlKey || ev.metaKey;
+    if (inField || isAnyModalOpen()) {
+      return;
+    }
+
     if (mod && ev.key.toLowerCase() === "z" && !ev.shiftKey) {
       ev.preventDefault();
       undo();

@@ -4,7 +4,7 @@
   const CUT = "----- ✂ 절취선 · 이 아래는 GUI 전용 (AI에게 보여주지 마세요) -----";
   const HEADER = "# Archboard v1";
   const LEGEND =
-    "> 노드 = 클래스. [group] = 다른 노드를 담은 노드(에디터/공정/페이즈). in = 받는 소통, out = 내보내는 소통. 연결은 같은 그룹 안의 형제끼리만 하고(보내는노드.출력 -> 받는노드.입력), 그룹 경계는 그 그룹 자신의 포트 @in.입력포트 / @out.출력포트 로 표현한다. 노드 이름은 / 로 이은 경로로 가리킨다.";
+    "> 노드 = 클래스. [group] = 다른 노드를 담은 노드(에디터/공정/페이즈). [chain] = 순차 공정/파일 구조 연쇄노드(format = ASCII 파일 내부 구조, stages = 단계별 UI·조작·설명, 인접 단계 간 -> 올린다 / <- 내린다 전환 처리). in = 받는 소통, out = 내보내는 소통. 연결은 같은 그룹 안의 형제끼리만 하고(보내는노드.출력 -> 받는노드.입력), 그룹 경계는 그 그룹 자신의 포트 @in.입력포트 / @out.출력포트 로 표현한다. 노드 이름은 / 로 이은 경로로 가리킨다.";
 
   /**
    * Create a new node object matching the Godot ArchFormat structure.
@@ -19,6 +19,10 @@
       pos: { x: 0, y: 0 },
       parent: parent,
       is_group: false,
+      is_chain: false,
+      stages: [],
+      transitions: [],
+      ascii_format: "",
       pin_in: { x: -360, y: 40 },
       pin_out: { x: 1100, y: 40 },
     };
@@ -57,6 +61,82 @@
       .replaceAll("\n", " ")
       .replaceAll("\r", " ")
       .trim();
+  }
+
+  /**
+   * Sanitize a chain stage title (single-line; allows dots and slashes).
+   */
+  function cleanStageName(s) {
+    return String(s == null ? "" : s)
+      .replaceAll("\r\n", " ")
+      .replaceAll("\r", " ")
+      .replaceAll("\n", " ")
+      .trim();
+  }
+
+  /**
+   * Sanitize multi-line prose while trimming each non-empty line for lossless round-trips.
+   */
+  function cleanMultiline(s) {
+    if (s == null) {
+      return "";
+    }
+    return String(s)
+      .replaceAll("\r\n", "\n")
+      .replaceAll("\r", "\n")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "")
+      .join("\n");
+  }
+
+  /**
+   * Normalize line endings in ASCII format blocks while preserving spaces and blank lines.
+   */
+  function cleanAscii(s) {
+    if (s == null) {
+      return "";
+    }
+    const normalized = String(s).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+    return normalized.trim() === "" ? "" : normalized;
+  }
+
+  /**
+   * Normalize a chain node's stages, transitions (length = max(0, stages - 1)), and ascii_format.
+   */
+  function normalizeChain(node) {
+    if (!node || typeof node !== "object") {
+      return node;
+    }
+    if (node.is_group) {
+      node.is_chain = false;
+    }
+    const rawStages = Array.isArray(node.stages) ? node.stages : [];
+    const stages = [];
+    for (let i = 0; i < rawStages.length; i++) {
+      const st = rawStages[i] && typeof rawStages[i] === "object" ? rawStages[i] : {};
+      const nm = cleanStageName(st.name);
+      stages.push({
+        name: nm !== "" ? nm : i + "단계",
+        ui: cleanDesc(st.ui),
+        ops: cleanMultiline(st.ops),
+        desc: cleanMultiline(st.desc),
+      });
+    }
+    const rawTrans = Array.isArray(node.transitions) ? node.transitions : [];
+    const targetTrans = Math.max(0, stages.length - 1);
+    const transitions = [];
+    for (let i = 0; i < targetTrans; i++) {
+      const tr = rawTrans[i] && typeof rawTrans[i] === "object" ? rawTrans[i] : {};
+      transitions.push({
+        up: cleanMultiline(tr.up),
+        down: cleanMultiline(tr.down),
+      });
+    }
+    node.stages = stages;
+    node.transitions = transitions;
+    node.ascii_format = cleanAscii(node.ascii_format);
+    return node;
   }
 
   /**
@@ -119,23 +199,84 @@
     }
   }
 
+  function _fenceFor(text) {
+    let len = 3;
+    const lines = String(text || "").split("\n");
+    while (true) {
+      const fence = "`".repeat(len);
+      if (!lines.some((ln) => ln.trimStart().startsWith(fence))) {
+        return fence;
+      }
+      len += 1;
+    }
+  }
+
+  function _emitIndentedField(out, indent, key, value) {
+    const cleaned = cleanMultiline(value);
+    if (cleaned === "") {
+      return;
+    }
+    const lines = cleaned.split("\n");
+    const pad = " ".repeat(indent);
+    const contPad = " ".repeat(indent + 2);
+    out.push(pad + key + ": " + lines[0]);
+    for (let i = 1; i < lines.length; i++) {
+      out.push(contPad + lines[i]);
+    }
+  }
+
   function _emitNodes(out, nodes, byId, parent, depth, order) {
     for (const n of nodes) {
       if (n.parent !== parent) {
         continue;
       }
       order.push(n.id);
-      out.push(
-        "#".repeat(depth + 1) +
-          " " +
-          nodePath(byId, n.id) +
-          (n.is_group ? " [group]" : "")
-      );
+      if (n.is_chain) {
+        normalizeChain(n);
+      }
+      const tag = n.is_group ? " [group]" : n.is_chain ? " [chain]" : "";
+      out.push("#".repeat(depth + 1) + " " + nodePath(byId, n.id) + tag);
       if (n.desc !== "") {
         out.push("desc: " + n.desc);
       }
       _portLines(out, "in", n.ins);
       _portLines(out, "out", n.outs);
+      if (n.is_chain) {
+        if (n.ascii_format !== "") {
+          const fence = _fenceFor(n.ascii_format);
+          out.push("format:");
+          out.push(fence + "ascii");
+          for (const ln of n.ascii_format.split("\n")) {
+            out.push(ln);
+          }
+          out.push(fence);
+        }
+        if (n.stages.length > 0) {
+          out.push("stages:");
+          for (let i = 0; i < n.stages.length; i++) {
+            const st = n.stages[i];
+            out.push("  [" + i + "] " + st.name);
+            if (st.ui !== "") {
+              out.push("    ui: " + cleanDesc(st.ui));
+            }
+            if (st.ops !== "") {
+              _emitIndentedField(out, 4, "ops", st.ops);
+            }
+            if (st.desc !== "") {
+              _emitIndentedField(out, 4, "desc", st.desc);
+            }
+            if (i < n.stages.length - 1) {
+              const tr = n.transitions[i];
+              if (tr.up !== "") {
+                _emitIndentedField(out, 2, "-> 올린다 (" + i + " -> " + (i + 1) + ")", tr.up);
+              }
+              if (tr.down !== "") {
+                _emitIndentedField(out, 2, "<- 내린다 (" + (i + 1) + " -> " + i + ")", tr.down);
+              }
+            }
+          }
+        }
+      }
       out.push("");
       _emitNodes(out, nodes, byId, n.id, depth + 1, order);
     }
@@ -276,6 +417,7 @@
     if (slash >= 0) {
       const pp = _getOrMake(nodes, byPath, path.slice(0, slash));
       pp.is_group = true;
+      pp.is_chain = false;
       parentId = pp.id;
       nm = path.slice(slash + 1);
     }
@@ -309,7 +451,21 @@
       .replaceAll("\r\n", "\n")
       .split("\n");
     let cutIdx = -1;
+    let scanFenceLen = 0;
     for (let i = 0; i < linesAll.length; i++) {
+      const trimmed = linesAll[i].trim();
+      if (scanFenceLen > 0) {
+        const closeMatch = /^(`+)\s*$/.exec(trimmed);
+        if (closeMatch && closeMatch[1].length >= scanFenceLen) {
+          scanFenceLen = 0;
+        }
+        continue;
+      }
+      const openMatch = /^(?:format:\s*)?(`{3,})([^`]*)$/.exec(trimmed);
+      if (openMatch) {
+        scanFenceLen = openMatch[1].length;
+        continue;
+      }
       if (linesAll[i].startsWith("-----") && linesAll[i].includes("✂")) {
         cutIdx = i;
         break;
@@ -340,23 +496,123 @@
     let section = "";
     let inConn = false;
     let scopePath = "";
+    let inFormatBlock = false;
+    let formatFenceLen = 0;
+    let formatBuf = [];
+    let stageCtx = null;
+
+    function flushFormat() {
+      if (cur !== null && formatBuf.length > 0) {
+        cur.ascii_format = cleanAscii(formatBuf.join("\n"));
+      }
+      formatBuf = [];
+      inFormatBlock = false;
+      formatFenceLen = 0;
+      if (section === "format_wait" || section === "format_indented") {
+        section = "";
+      }
+    }
+
+    function appendStageOrTrans(extraRaw, isUi) {
+      if (!stageCtx || stageCtx.field === "") {
+        return;
+      }
+      if (stageCtx.kind === "stage") {
+        const st = cur.stages[stageCtx.stageIdx];
+        if (!st) {
+          return;
+        }
+        if (isUi) {
+          const extra = cleanDesc(extraRaw);
+          if (extra !== "") {
+            st.ui = st.ui !== "" ? st.ui + " " + extra : extra;
+          }
+        } else {
+          const extra = cleanMultiline(extraRaw);
+          if (extra !== "") {
+            st[stageCtx.field] = st[stageCtx.field] !== "" ? st[stageCtx.field] + "\n" + extra : extra;
+          }
+        }
+      } else if (stageCtx.kind === "trans") {
+        const tr = cur.transitions[stageCtx.transIdx];
+        if (!tr) {
+          return;
+        }
+        const extra = cleanMultiline(extraRaw);
+        if (extra !== "") {
+          tr[stageCtx.field] = tr[stageCtx.field] !== "" ? tr[stageCtx.field] + "\n" + extra : extra;
+        }
+      }
+    }
 
     for (const raw of topLines) {
-      const line = raw.trim();
-      if (line === "" || line.startsWith(">")) {
+      if (inFormatBlock) {
+        const closeMatch = /^(`+)\s*$/.exec(raw.trim());
+        if (closeMatch && closeMatch[1].length >= formatFenceLen) {
+          flushFormat();
+        } else {
+          formatBuf.push(raw);
+        }
         continue;
       }
+
+      const line = raw.trim();
+      const indent = raw.length - raw.trimStart().length;
+
+      if (section === "format_indented") {
+        if (line === "") {
+          formatBuf.push("");
+          continue;
+        }
+        if (indent >= 2) {
+          formatBuf.push(raw);
+          continue;
+        }
+        while (formatBuf.length > 0 && formatBuf[formatBuf.length - 1].trim() === "") {
+          formatBuf.pop();
+        }
+        flushFormat();
+      }
+
+      if (line === "" || (indent === 0 && line.startsWith(">"))) {
+        continue;
+      }
+
+      if (section === "format_wait") {
+        const fenceOpen = /^(`{3,})([^`]*)$/.exec(line);
+        if (fenceOpen) {
+          inFormatBlock = true;
+          formatFenceLen = fenceOpen[1].length;
+          formatBuf = [];
+          section = "";
+          continue;
+        }
+        if (indent >= 2 && !line.startsWith("#")) {
+          section = "format_indented";
+          formatBuf = [raw];
+          continue;
+        }
+        section = "";
+      }
+
       let hc = 0;
       while (hc < line.length && line[hc] === "#") {
         hc += 1;
       }
-      if (hc >= 2 && line.slice(hc, hc + 1) === " ") {
+      const allowHeading = section !== "stages" || indent === 0;
+      if (allowHeading && hc >= 2 && line.slice(hc, hc + 1) === " ") {
+        flushFormat();
         inConn = false;
         section = "";
+        stageCtx = null;
         let title = line.slice(hc + 1).trim();
         let isGroup = false;
+        let isChain = false;
         if (title.endsWith("[group]")) {
           isGroup = true;
+          title = title.slice(0, title.length - 7).trim();
+        } else if (title.endsWith("[chain]")) {
+          isChain = true;
           title = title.slice(0, title.length - 7).trim();
         }
         const path = cleanPath(title);
@@ -366,11 +622,16 @@
           cur = _getOrMake(nodes, byPath, path);
           if (isGroup) {
             cur.is_group = true;
+            cur.is_chain = false;
+          } else if (isChain && !cur.is_group) {
+            cur.is_chain = true;
           }
         }
-      } else if (hc === 1 && line.slice(1, 2) === " ") {
+      } else if (allowHeading && hc === 1 && line.slice(1, 2) === " ") {
+        flushFormat();
         cur = null;
         section = "";
+        stageCtx = null;
         let rest = line.slice(2).trim();
         inConn = rest.toLowerCase().startsWith("connections");
         scopePath = "";
@@ -385,9 +646,80 @@
           conns.push([scopePath, line]);
         }
       } else if (cur !== null) {
+        if (section === "stages") {
+          if (indent === 0 && /^(desc|in|out|format|stages)\s*:/i.test(line)) {
+            section = "";
+            stageCtx = null;
+          } else {
+            if (indent <= 3) {
+              const sm = /^(?:-\s*)?\[(\d+)\]\s*(.*)$/.exec(line);
+              if (sm) {
+                const stName = cleanStageName(sm[2]) || cur.stages.length + "단계";
+                cur.stages.push({ name: stName, ui: "", ops: "", desc: "" });
+                while (cur.transitions.length < cur.stages.length - 1) {
+                  cur.transitions.push({ up: "", down: "" });
+                }
+                stageCtx = { kind: "stage", stageIdx: cur.stages.length - 1, field: "" };
+                continue;
+              }
+              if (cur.stages.length > 0) {
+                const um = /^(?:-\s*)?(?:->|→)\s*(?:올린다|up|next)?(?:\s*\([^)]*\))?\s*:(.*)$/i.exec(line);
+                if (um) {
+                  const tIdx = cur.stages.length - 1;
+                  while (cur.transitions.length <= tIdx) {
+                    cur.transitions.push({ up: "", down: "" });
+                  }
+                  cur.transitions[tIdx].up = cleanMultiline(um[1]);
+                  stageCtx = { kind: "trans", transIdx: tIdx, field: "up" };
+                  continue;
+                }
+                const dm = /^(?:-\s*)?(?:<-|←)\s*(?:내린다|down|prev)?(?:\s*\([^)]*\))?\s*:(.*)$/i.exec(line);
+                if (dm) {
+                  const tIdx = cur.stages.length - 1;
+                  while (cur.transitions.length <= tIdx) {
+                    cur.transitions.push({ up: "", down: "" });
+                  }
+                  cur.transitions[tIdx].down = cleanMultiline(dm[1]);
+                  stageCtx = { kind: "trans", transIdx: tIdx, field: "down" };
+                  continue;
+                }
+              }
+            }
+
+            if (indent >= 6 && stageCtx && stageCtx.kind === "stage" && stageCtx.field !== "") {
+              appendStageOrTrans(line, stageCtx.field === "ui");
+              continue;
+            }
+
+            if (indent >= 4 && stageCtx && stageCtx.kind === "trans" && stageCtx.field !== "") {
+              appendStageOrTrans(line, false);
+              continue;
+            }
+
+            if (stageCtx && stageCtx.kind === "stage") {
+              const fm = /^(ui|ops|desc)\s*:(.*)$/i.exec(line);
+              if (fm) {
+                const key = fm[1].toLowerCase();
+                const st = cur.stages[stageCtx.stageIdx];
+                st[key] = key === "ui" ? cleanDesc(fm[2]) : cleanMultiline(fm[2]);
+                stageCtx.field = key;
+                continue;
+              }
+            }
+
+            if (stageCtx && stageCtx.field !== "") {
+              appendStageOrTrans(line, stageCtx.kind === "stage" && stageCtx.field === "ui");
+            }
+            continue;
+          }
+        }
+
         if (line.startsWith("desc:")) {
+          section = "";
+          stageCtx = null;
           cur.desc = cleanDesc(line.slice(5));
         } else if (line.startsWith("in:") || line.startsWith("out:")) {
+          stageCtx = null;
           const isIn = line.startsWith("in:");
           section = isIn ? "in" : "out";
           const rest2 = line.slice(isIn ? 3 : 4).trim();
@@ -397,7 +729,7 @@
               _addPort(isIn ? cur.ins : cur.outs, c, "", uidCounter);
             }
           }
-        } else if (line.startsWith("- ") && section !== "") {
+        } else if (line.startsWith("- ") && (section === "in" || section === "out")) {
           const t = line.slice(2).trim();
           const ci = t.indexOf(":");
           const pname = cleanPort(ci >= 0 ? t.slice(0, ci) : t);
@@ -405,9 +737,41 @@
           if (pname !== "") {
             _addPort(section === "in" ? cur.ins : cur.outs, pname, pdesc, uidCounter);
           }
+        } else if (line.startsWith("format:")) {
+          if (!cur.is_group) {
+            cur.is_chain = true;
+          }
+          stageCtx = null;
+          const after = line.slice(7).trim();
+          const fenceSame = /^(`{3,})([^`]*)$/.exec(after);
+          if (fenceSame) {
+            inFormatBlock = true;
+            formatFenceLen = fenceSame[1].length;
+            formatBuf = [];
+            section = "";
+          } else if (after !== "") {
+            cur.ascii_format = cleanAscii(after);
+            section = "";
+          } else {
+            section = "format_wait";
+            formatBuf = [];
+          }
+        } else if (line.startsWith("stages:")) {
+          if (!cur.is_group) {
+            cur.is_chain = true;
+          }
+          section = "stages";
+          stageCtx = null;
         }
       }
     }
+
+    if (section === "format_indented") {
+      while (formatBuf.length > 0 && formatBuf[formatBuf.length - 1].trim() === "") {
+        formatBuf.pop();
+      }
+    }
+    flushFormat();
 
     const edges = [];
     for (const item of conns) {
@@ -418,6 +782,7 @@
       if (sp !== "") {
         scope = _getOrMake(nodes, byPath, sp);
         scope.is_group = true;
+        scope.is_chain = false;
         sid = scope.id;
       }
       const parts = c.split("->");
@@ -499,6 +864,11 @@
         : {};
     const counters = {};
     for (const n of nodes) {
+      if (n.is_group) {
+        n.is_chain = false;
+      } else if (n.is_chain) {
+        normalizeChain(n);
+      }
       const path = n._path;
       const p = layNodes[path];
       if (Array.isArray(p) && p.length === 2) {
@@ -556,6 +926,10 @@
     clean: clean,
     cleanPort: cleanPort,
     cleanDesc: cleanDesc,
+    cleanStageName: cleanStageName,
+    cleanMultiline: cleanMultiline,
+    cleanAscii: cleanAscii,
+    normalizeChain: normalizeChain,
     cleanPath: cleanPath,
     findPort: findPort,
     findPortByName: findPortByName,

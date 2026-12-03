@@ -21,6 +21,7 @@
       <div id="toolbar-actions">
         <button id="btn-add-node" class="tb-btn tb-primary" type="button">＋노드</button>
         <button id="btn-add-group" class="tb-btn tb-group" type="button">＋그룹</button>
+        <button id="btn-add-chain" class="tb-btn tb-chain" type="button">＋연쇄</button>
         <button id="btn-copy-top" class="tb-btn" type="button">복사(AI용)</button>
         <button id="btn-paste" class="tb-btn" type="button">붙여넣기</button>
         <div class="menu-wrap">
@@ -99,6 +100,76 @@
         <div class="modal-footer-right">
           <button id="btn-edit-cancel" class="tb-btn" type="button">취소</button>
           <button id="btn-edit-apply" class="tb-btn tb-primary" type="button">적용</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 연쇄노드 열람/편집 모달 -->
+  <div id="chain-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="chain-modal-title">
+    <div class="modal-card modal-card-chain">
+      <div class="modal-header chain-modal-header">
+        <div class="chain-modal-title-wrap">
+          <span class="chain-modal-badge">⟫</span>
+          <h2 id="chain-modal-title">연쇄노드</h2>
+        </div>
+        <div class="chain-modal-header-actions">
+          <div class="mode-switch" role="tablist" aria-label="보기 모드">
+            <button id="btn-chain-mode-view" class="mode-tab active" type="button" role="tab" aria-selected="true">열람</button>
+            <button id="btn-chain-mode-edit" class="mode-tab" type="button" role="tab" aria-selected="false">편집</button>
+          </div>
+          <button id="btn-chain-close" class="modal-close" type="button" aria-label="닫기">✕</button>
+        </div>
+      </div>
+      <div class="modal-body chain-modal-body">
+        <div id="chain-view-pane"></div>
+        <div id="chain-edit-pane" class="hidden">
+          <label class="field-label" for="c-name">이름</label>
+          <input id="c-name" class="text-input" type="text" autocomplete="off" placeholder="예: 건물 청사진 파일" />
+
+          <label class="field-label" for="c-desc">개요 설명</label>
+          <textarea id="c-desc" class="text-input chain-desc-input" rows="2" placeholder="이 연쇄 공정 또는 파일의 전체 역할과 목적을 적어주세요"></textarea>
+
+          <div class="port-section">
+            <div class="port-section-head">
+              <span class="field-label">공정 단계 및 단계 간 전환 (→ 올린다 / ← 내린다)</span>
+              <button id="btn-chain-add-stage-top" class="mini-btn" type="button">＋ 단계 추가</button>
+            </div>
+            <div id="c-stages-box" class="chain-stages-edit-list"></div>
+            <button id="btn-chain-add-stage" class="chain-add-stage-btn" type="button">＋ 다음 단계 추가</button>
+          </div>
+
+          <div class="port-section">
+            <div class="port-section-head">
+              <span class="field-label">파일 내부 구조 (ASCII)</span>
+              <span class="modal-hint">들여쓰기와 트리 기호 그대로 보존됩니다 (Tab = 공백 2칸)</span>
+            </div>
+            <textarea id="c-ascii" class="paste-area chain-ascii-area" rows="10" spellcheck="false" placeholder="┌─ file.blueprint&#10;├─ [header] version, floor_count&#10;├─ [layers] 2D vector curves&#10;└─ [mesh] wall / floor thickness"></textarea>
+          </div>
+
+          <div class="port-section">
+            <div class="port-section-head">
+              <span class="field-label">외부 입력 포트 (왼쪽) — 받는 소통</span>
+              <button id="btn-chain-add-in" class="mini-btn" type="button">＋ 입력 추가</button>
+            </div>
+            <div id="c-in-box" class="port-list"></div>
+          </div>
+
+          <div class="port-section">
+            <div class="port-section-head">
+              <span class="field-label">외부 출력 포트 (오른쪽) — 내보내는 소통</span>
+              <button id="btn-chain-add-out" class="mini-btn" type="button">＋ 출력 추가</button>
+            </div>
+            <div id="c-out-box" class="port-list"></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-chain-delete" class="tb-btn tb-danger" type="button">노드 삭제</button>
+        <div class="modal-footer-right">
+          <button id="btn-chain-switch-edit" class="tb-btn tb-chain" type="button">✎ 편집하기</button>
+          <button id="btn-chain-cancel" class="tb-btn" type="button">닫기</button>
+          <button id="btn-chain-apply" class="tb-btn tb-primary hidden" type="button">적용</button>
         </div>
       </div>
     </div>

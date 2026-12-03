@@ -5,10 +5,21 @@
   --bg-node: #202736;
   --bg-node-head: #283144;
   --bg-group-head: #24334b;
+  --bg-chain-head: #2d2545;
   --bg-pin-head: #362d1e;
   --bg-input: #141923;
   --border: #323c52;
   --border-strong: #4b5a78;
+  --chain-border: #6c55a8;
+  --chain-accent: #c3a6ff;
+  --chain-chevron-bg: #25203b;
+  --chain-chevron-border: #5a488c;
+  --chain-up-bg: rgba(56, 178, 132, 0.12);
+  --chain-up-border: rgba(74, 214, 160, 0.38);
+  --chain-up-text: #7ef0bf;
+  --chain-down-bg: rgba(245, 166, 66, 0.12);
+  --chain-down-border: rgba(250, 184, 92, 0.38);
+  --chain-down-text: #ffc87a;
   --text: #edf2f7;
   --text-muted: #9aa6bc;
   --port-blue: #8ccbff;
@@ -156,6 +167,15 @@ body {
 
 .tb-group:hover {
   background: #2e4c58;
+}
+
+.tb-chain {
+  background: #332752;
+  border-color: var(--chain-border);
+}
+
+.tb-chain:hover {
+  background: #403266;
 }
 
 .tb-danger {
@@ -319,6 +339,13 @@ body {
   border-color: #466891;
 }
 
+.graph-node.is-chain {
+  width: max-content;
+  min-width: 340px;
+  max-width: 980px;
+  border-color: var(--chain-border);
+}
+
 .graph-node.is-pin {
   min-width: 220px;
   border-color: #826939;
@@ -345,8 +372,37 @@ body {
   background: var(--bg-group-head);
 }
 
+.graph-node.is-chain .node-header {
+  background: var(--bg-chain-head);
+}
+
 .graph-node.is-pin .node-header {
   background: var(--bg-pin-head);
+}
+
+.node-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.chain-meta-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(195, 166, 255, 0.35);
+  background: rgba(195, 166, 255, 0.14);
+  color: var(--chain-accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.chain-meta-badge.ascii {
+  border-color: rgba(140, 203, 255, 0.35);
+  background: rgba(140, 203, 255, 0.12);
+  color: var(--port-blue);
 }
 
 .node-title {
@@ -382,8 +438,123 @@ body {
   word-break: break-word;
 }
 
+.graph-node.is-chain .node-desc {
+  width: 0;
+  min-width: 100%;
+  padding: 8px 12px 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* ---------- 연쇄노드 쉐브론 파이프라인 (캔버스) ---------- */
+
+.chain-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  row-gap: 6px;
+  padding: 10px 14px 10px;
+  max-width: 940px;
+}
+
+.chain-chevron {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  padding: 1.5px 2px;
+  background: var(--chain-chevron-border);
+  margin-left: -6px;
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 50%, calc(100% - 12px) 100%, 0 100%, 12px 50%);
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.chain-chevron.is-first {
+  margin-left: 0;
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 50%, calc(100% - 12px) 100%, 0 100%);
+}
+
+.chain-chevron-inner {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 112px;
+  max-width: 176px;
+  min-height: 52px;
+  padding: 7px 20px 7px 22px;
+  background: var(--chain-chevron-bg);
+  clip-path: polygon(0 0, calc(100% - 11.5px) 0, 100% 50%, calc(100% - 11.5px) 100%, 0 100%, 11.5px 50%);
+  transition: background 0.12s ease;
+}
+
+.chain-chevron.is-first .chain-chevron-inner {
+  padding: 7px 20px 7px 14px;
+  clip-path: polygon(0 0, calc(100% - 11.5px) 0, 100% 50%, calc(100% - 11.5px) 100%, 0 100%);
+}
+
+.chain-chevron:hover {
+  background: var(--chain-accent);
+  z-index: 2;
+}
+
+.chain-chevron:hover .chain-chevron-inner {
+  background: #30294d;
+}
+
+.chain-step-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.chain-step-idx {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(195, 166, 255, 0.18);
+  color: var(--chain-accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.chain-step-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chain-step-ui {
+  font-size: 11px;
+  color: var(--port-blue);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chain-strip-empty {
+  padding: 10px 14px;
+  font-size: 12.5px;
+  color: rgba(237, 242, 247, 0.55);
+}
+
 .node-body {
   padding: 6px 0 8px;
+}
+
+.graph-node.is-chain .node-body {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.graph-node.is-chain .node-body.is-empty {
+  border-top: none;
+  padding: 0;
 }
 
 .node-spacer {
@@ -730,6 +901,515 @@ body {
   gap: 8px;
 }
 
+/* ---------- 연쇄노드 열람/편집 모달 ---------- */
+
+.modal-card-chain {
+  max-width: 900px;
+  max-height: 92dvh;
+}
+
+.chain-modal-header {
+  gap: 10px;
+  flex-wrap: wrap;
+  background: var(--bg-chain-head);
+}
+
+.chain-modal-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.chain-modal-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: rgba(195, 166, 255, 0.16);
+  border: 1px solid rgba(195, 166, 255, 0.35);
+  color: var(--chain-accent);
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+#chain-modal-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chain-modal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.mode-switch {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 8px;
+  background: #171324;
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+
+.mode-tab {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mode-tab:hover {
+  color: var(--text);
+}
+
+.mode-tab.active {
+  background: var(--chain-border);
+  color: #ffffff;
+}
+
+.chain-modal-body {
+  gap: 14px;
+}
+
+#chain-view-pane,
+#chain-edit-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.chain-overview-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #171d29;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chain-overview-desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
+.chain-overview-desc.muted {
+  color: var(--text-muted);
+}
+
+.chain-ports-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chain-port-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: #202736;
+  color: var(--text);
+}
+
+.chain-port-chip.in {
+  border-color: rgba(140, 203, 255, 0.35);
+}
+
+.chain-port-chip.out {
+  border-color: rgba(255, 204, 102, 0.35);
+}
+
+.chain-port-chip-dir {
+  font-weight: 700;
+  color: var(--port-blue);
+}
+
+.chain-port-chip.out .chain-port-chip-dir {
+  color: var(--pin-amber);
+}
+
+.chain-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--chain-accent);
+  letter-spacing: 0.01em;
+}
+
+.chain-view-minimap {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #161a26;
+  flex-shrink: 0;
+}
+
+.chain-view-minimap .chain-chevron-inner {
+  min-width: 96px;
+  max-width: 164px;
+  min-height: 40px;
+  padding: 5px 18px 5px 20px;
+}
+
+.chain-view-minimap .chain-chevron.is-first .chain-chevron-inner {
+  padding: 5px 18px 5px 12px;
+}
+
+.chain-view-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chain-stage-view-card {
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--chain-accent);
+  background: #1b2130;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.chain-stage-view-card.is-focused {
+  border-color: var(--chain-accent);
+  box-shadow: 0 0 0 2px rgba(195, 166, 255, 0.38);
+}
+
+.chain-stage-view-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chain-stage-view-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.chain-ui-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(140, 203, 255, 0.12);
+  border: 1px solid rgba(140, 203, 255, 0.35);
+  color: var(--port-blue);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.chain-detail-box {
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: #141923;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chain-detail-box.ops {
+  border-color: rgba(195, 166, 255, 0.25);
+  background: rgba(195, 166, 255, 0.05);
+}
+
+.chain-detail-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.chain-detail-box.ops .chain-detail-label {
+  color: var(--chain-accent);
+}
+
+.chain-detail-text {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chain-trans-view-row {
+  position: relative;
+  padding: 4px 0 4px 16px;
+}
+
+.chain-trans-view-row::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: linear-gradient(to bottom, var(--chain-up-border), var(--chain-down-border));
+  border-radius: 2px;
+}
+
+.chain-trans-view-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 2px 6px;
+}
+
+.chain-trans-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.chain-trans-box {
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chain-trans-box.up {
+  background: var(--chain-up-bg);
+  border-color: var(--chain-up-border);
+}
+
+.chain-trans-box.down {
+  background: var(--chain-down-bg);
+  border-color: var(--chain-down-border);
+}
+
+.chain-trans-label {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.chain-trans-box.up .chain-trans-label {
+  color: var(--chain-up-text);
+}
+
+.chain-trans-box.down .chain-trans-label {
+  color: var(--chain-down-text);
+}
+
+.chain-trans-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chain-trans-text.muted {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.chain-ascii-view {
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #121620;
+  overflow: hidden;
+}
+
+.chain-ascii-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: #1a2030;
+  border-bottom: 1px solid var(--border);
+}
+
+.chain-ascii-pre {
+  margin: 0;
+  padding: 12px 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.48;
+  color: #dce7ff;
+  overflow-x: auto;
+  white-space: pre;
+  tab-size: 2;
+}
+
+/* 편집 뷰 전용 */
+
+.chain-desc-input {
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.chain-stages-edit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chain-stage-edit-card {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--chain-accent);
+  background: #181e2b;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chain-stage-edit-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chain-stage-edit-head .c-stage-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.chain-stage-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.chain-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: #252e40;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.chain-icon-btn:hover:not(:disabled) {
+  background: #334058;
+}
+
+.chain-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.chain-icon-btn.del {
+  background: #2f242c;
+  color: #ffb3bc;
+}
+
+.chain-icon-btn.del:hover:not(:disabled) {
+  background: #4e2b33;
+}
+
+.chain-stage-edit-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.chain-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chain-field-group label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.chain-field-group textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.chain-trans-edit-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--chain-border);
+  background: rgba(45, 37, 69, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chain-trans-edit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--chain-accent);
+}
+
+.chain-trans-edit-box textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.chain-add-stage-btn {
+  width: 100%;
+  height: 40px;
+  border-radius: 8px;
+  border: 1.5px dashed var(--chain-border);
+  background: rgba(51, 39, 82, 0.25);
+  color: var(--chain-accent);
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.chain-add-stage-btn:hover {
+  background: rgba(51, 39, 82, 0.45);
+  border-color: var(--chain-accent);
+}
+
+.chain-ascii-area {
+  white-space: pre;
+  overflow-x: auto;
+  tab-size: 2;
+  line-height: 1.45;
+}
+
 /* ---------- 모바일 대응 ---------- */
 
 @media (max-width: 640px) {
@@ -746,18 +1426,28 @@ body {
 
   #toolbar-actions {
     width: 100%;
+    flex-wrap: wrap;
     justify-content: space-between;
+    gap: 4px;
     order: 1;
   }
 
   .tb-btn {
-    height: 38px;
-    padding: 0 10px;
-    font-size: 13px;
+    height: 34px;
+    padding: 0 6px;
+    font-size: 11.5px;
   }
 
   .tb-icon {
-    width: 38px;
+    width: 32px;
+  }
+
+  .chain-trans-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .graph-node.is-chain {
+    min-width: 260px;
   }
 
   .edit-port-row {
