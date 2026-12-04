@@ -15,8 +15,9 @@
 <body>
   <div id="app">
     <header id="top-bar">
-      <div id="crumb-scroll" aria-label="그룹 경로">
-        <nav id="crumb-bar"></nav>
+      <div id="brand-bar" aria-label="Archboard">
+        <span class="brand-logo">Archboard</span>
+        <span id="board-stats" class="brand-stats"></span>
       </div>
       <div id="toolbar-actions">
         <button id="btn-add-node" class="tb-btn tb-primary" type="button">＋노드</button>
@@ -45,6 +46,7 @@
 
     <main id="graph-viewport">
       <div id="graph-world">
+        <div id="zone-layer"></div>
         <svg id="edge-layer" aria-hidden="true">
           <g id="edges-group"></g>
           <path id="wire-preview" class="edge-preview hidden" d=""></path>
@@ -74,11 +76,6 @@
         <label class="field-label" for="f-desc">설명</label>
         <input id="f-desc" class="text-input" type="text" autocomplete="off" placeholder="이 노드(클래스)의 역할을 간단히 적어주세요" />
 
-        <label class="check-row" for="f-group">
-          <input id="f-group" type="checkbox" />
-          <span>그룹 (다른 노드를 담는 노드)</span>
-        </label>
-
         <div class="port-section">
           <div class="port-section-head">
             <span class="field-label">입력 (왼쪽) — 받는 소통</span>
@@ -100,6 +97,37 @@
         <div class="modal-footer-right">
           <button id="btn-edit-cancel" class="tb-btn" type="button">취소</button>
           <button id="btn-edit-apply" class="tb-btn tb-primary" type="button">적용</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 그룹 구역 편집 모달 -->
+  <div id="zone-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="zone-modal-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h2 id="zone-modal-title">그룹 구역 편집</h2>
+        <button id="btn-zone-close" class="modal-close" type="button" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" for="z-name">구역 이름</label>
+        <input id="z-name" class="text-input" type="text" autocomplete="off" placeholder="예: 건물 청사진 공정" />
+
+        <label class="field-label" for="z-desc">설명</label>
+        <input id="z-desc" class="text-input" type="text" autocomplete="off" placeholder="이 구역이 묶는 시스템이나 역할을 적어주세요" />
+
+        <div class="port-section">
+          <span class="field-label">구역 색상</span>
+          <div id="z-color-picker" class="color-swatch-row" role="radiogroup" aria-label="구역 색상 선택"></div>
+        </div>
+
+        <p class="modal-hint">노드를 이 구역 안으로 옮기면 자동으로 소속되며, 구역을 삭제해도 안의 노드는 유지됩니다.</p>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-zone-delete" class="tb-btn tb-danger" type="button">구역 삭제</button>
+        <div class="modal-footer-right">
+          <button id="btn-zone-cancel" class="tb-btn" type="button">취소</button>
+          <button id="btn-zone-apply" class="tb-btn tb-primary" type="button">적용</button>
         </div>
       </div>
     </div>
@@ -132,36 +160,36 @@
 
           <div class="port-section">
             <div class="port-section-head">
-              <span class="field-label">공정 단계 및 단계 간 전환 (→ 올린다 / ← 내린다)</span>
-              <button id="btn-chain-add-stage-top" class="mini-btn" type="button">＋ 단계 추가</button>
+              <span id="c-edit-counter" class="field-label">단계 편집</span>
+              <div class="chain-edit-toolbar">
+                <button id="btn-chain-insert-after" class="mini-btn" type="button">＋ 뒤에 삽입</button>
+                <button id="btn-chain-add-stage" class="mini-btn" type="button">＋ 단계 추가</button>
+              </div>
             </div>
-            <div id="c-stages-box" class="chain-stages-edit-list"></div>
-            <button id="btn-chain-add-stage" class="chain-add-stage-btn" type="button">＋ 다음 단계 추가</button>
+            <div id="c-edit-minimap" class="chain-minimap"></div>
+            <div id="c-stage-deck" class="chain-deck"></div>
           </div>
 
-          <div class="port-section">
-            <div class="port-section-head">
-              <span class="field-label">파일 내부 구조 (ASCII)</span>
-              <span class="modal-hint">들여쓰기와 트리 기호 그대로 보존됩니다 (Tab = 공백 2칸)</span>
-            </div>
-            <textarea id="c-ascii" class="paste-area chain-ascii-area" rows="10" spellcheck="false" placeholder="┌─ file.blueprint&#10;├─ [header] version, floor_count&#10;├─ [layers] 2D vector curves&#10;└─ [mesh] wall / floor thickness"></textarea>
-          </div>
+          <details id="c-ports-details" class="chain-ports-details">
+            <summary id="c-ports-summary">외부 입출력 포트 설정 (입력 0 · 출력 0)</summary>
+            <div class="chain-ports-details-body">
+              <div class="port-section">
+                <div class="port-section-head">
+                  <span class="field-label">외부 입력 포트 (왼쪽) — 받는 소통</span>
+                  <button id="btn-chain-add-in" class="mini-btn" type="button">＋ 입력 추가</button>
+                </div>
+                <div id="c-in-box" class="port-list"></div>
+              </div>
 
-          <div class="port-section">
-            <div class="port-section-head">
-              <span class="field-label">외부 입력 포트 (왼쪽) — 받는 소통</span>
-              <button id="btn-chain-add-in" class="mini-btn" type="button">＋ 입력 추가</button>
+              <div class="port-section">
+                <div class="port-section-head">
+                  <span class="field-label">외부 출력 포트 (오른쪽) — 내보내는 소통</span>
+                  <button id="btn-chain-add-out" class="mini-btn" type="button">＋ 출력 추가</button>
+                </div>
+                <div id="c-out-box" class="port-list"></div>
+              </div>
             </div>
-            <div id="c-in-box" class="port-list"></div>
-          </div>
-
-          <div class="port-section">
-            <div class="port-section-head">
-              <span class="field-label">외부 출력 포트 (오른쪽) — 내보내는 소통</span>
-              <button id="btn-chain-add-out" class="mini-btn" type="button">＋ 출력 추가</button>
-            </div>
-            <div id="c-out-box" class="port-list"></div>
-          </div>
+          </details>
         </div>
       </div>
       <div class="modal-footer">

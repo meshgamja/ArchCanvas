@@ -4,12 +4,22 @@
   const CUT = "----- ✂ 절취선 · 이 아래는 GUI 전용 (AI에게 보여주지 마세요) -----";
   const HEADER = "# Archboard v1";
   const LEGEND =
-    "> 노드 = 클래스. [group] = 다른 노드를 담은 노드(에디터/공정/페이즈). [chain] = 순차 공정/파일 구조 연쇄노드(format = ASCII 파일 내부 구조, stages = 단계별 UI·조작·설명, 인접 단계 간 -> 올린다 / <- 내린다 전환 처리). in = 받는 소통, out = 내보내는 소통. 연결은 같은 그룹 안의 형제끼리만 하고(보내는노드.출력 -> 받는노드.입력), 그룹 경계는 그 그룹 자신의 포트 @in.입력포트 / @out.출력포트 로 표현한다. 노드 이름은 / 로 이은 경로로 가리킨다.";
+    "> 노드 = 클래스. [chain] = 순차 공정 연쇄노드(stages = 단계별 사용 UI·조작·설명, 인접 단계 간 -> 올린다 / <- 내린다 전환). [group] = 노드 뒤에 깔리는 시각적 소속 구역(포트 없음, members = 구역 안의 소속 노드). in = 받는 소통, out = 내보내는 소통. 연결은 보내는노드.출력 -> 받는노드.입력 으로 표현한다.";
+
+  const GROUP_COLORS = ["blue", "teal", "emerald", "purple", "amber", "rose", "slate"];
 
   /**
-   * Create a new node object matching the Godot ArchFormat structure.
+   * Normalize a group zone color name against the preset palette.
    */
-  function makeNode(id, nm, parent) {
+  function normalizeGroupColor(c) {
+    const s = String(c == null ? "" : c).trim().toLowerCase();
+    return GROUP_COLORS.includes(s) ? s : GROUP_COLORS[0];
+  }
+
+  /**
+   * Create a new root-level node object.
+   */
+  function makeNode(id, nm) {
     return {
       id: id,
       name: nm,
@@ -17,14 +27,24 @@
       ins: [],
       outs: [],
       pos: { x: 0, y: 0 },
-      parent: parent,
-      is_group: false,
       is_chain: false,
       stages: [],
       transitions: [],
       ascii_format: "",
-      pin_in: { x: -360, y: 40 },
-      pin_out: { x: 1100, y: 40 },
+    };
+  }
+
+  /**
+   * Create a new visual group zone object.
+   */
+  function makeGroup(id, nm, color) {
+    return {
+      id: id,
+      name: nm,
+      desc: "",
+      color: normalizeGroupColor(color),
+      pos: { x: 0, y: 0 },
+      size: { w: 460, h: 300 },
     };
   }
 
@@ -108,9 +128,6 @@
     if (!node || typeof node !== "object") {
       return node;
     }
-    if (node.is_group) {
-      node.is_chain = false;
-    }
     const rawStages = Array.isArray(node.stages) ? node.stages : [];
     const stages = [];
     for (let i = 0; i < rawStages.length; i++) {
@@ -140,7 +157,7 @@
   }
 
   /**
-   * Sanitize a slash-separated node path.
+   * Sanitize a slash-separated path (used for migrating legacy nested group paths).
    */
   function cleanPath(s) {
     const res = [];
@@ -151,6 +168,54 @@
       }
     }
     return res.join("/");
+  }
+
+  /**
+   * Estimate or look up a node's rendered dimensions on the canvas.
+   */
+  function estimateNodeSize(n, nodeSizes) {
+    if (n && nodeSizes && Object.prototype.hasOwnProperty.call(nodeSizes, n.id)) {
+      const s = nodeSizes[n.id];
+      if (s && s.w > 0 && s.h > 0) {
+        return { w: Number(s.w), h: Number(s.h) };
+      }
+    }
+    if (n && n.is_chain) {
+      const cnt = Array.isArray(n.stages) && n.stages.length > 0 ? n.stages.length : 2;
+      return {
+        w: Math.max(360, Math.min(960, cnt * 170 + 44)),
+        h: 200,
+      };
+    }
+    return { w: 280, h: 130 };
+  }
+
+  /**
+   * Return true if the node's center point lies inside the visual group zone rectangle.
+   */
+  function isNodeInGroup(n, g, nodeSizes) {
+    if (!n || !g || !n.pos || !g.pos || !g.size) {
+      return false;
+    }
+    const sz = estimateNodeSize(n, nodeSizes);
+    const cx = n.pos.x + sz.w * 0.5;
+    const cy = n.pos.y + sz.h * 0.5;
+    return (
+      cx >= g.pos.x &&
+      cx <= g.pos.x + g.size.w &&
+      cy >= g.pos.y &&
+      cy <= g.pos.y + g.size.h
+    );
+  }
+
+  /**
+   * Return all nodes whose centers lie inside the given visual group zone.
+   */
+  function getGroupMembers(g, nodes, nodeSizes) {
+    if (!g || !Array.isArray(nodes)) {
+      return [];
+    }
+    return nodes.filter((n) => isNodeInGroup(n, g, nodeSizes));
   }
 
   /**
@@ -175,21 +240,6 @@
       }
     }
     return -1;
-  }
-
-  /**
-   * Resolve the full hierarchical path for a node id.
-   */
-  function nodePath(byId, id) {
-    const parts = [];
-    let cur = id;
-    let guard = 0;
-    while (cur !== 0 && Object.prototype.hasOwnProperty.call(byId, cur) && guard < 64) {
-      parts.unshift(byId[cur].name);
-      cur = byId[cur].parent;
-      guard += 1;
-    }
-    return parts.join("/");
   }
 
   function _portLines(out, label, ports) {
@@ -225,17 +275,39 @@
     }
   }
 
-  function _emitNodes(out, nodes, byId, parent, depth, order) {
-    for (const n of nodes) {
-      if (n.parent !== parent) {
+  function _connLines(out, edges, byId) {
+    for (const e of edges) {
+      const na = byId[e.a];
+      const nb = byId[e.b];
+      if (!na || !nb) {
         continue;
       }
-      order.push(n.id);
+      const i = findPort(na.outs, e.ap);
+      const j = findPort(nb.ins, e.bp);
+      if (i < 0 || j < 0) {
+        continue;
+      }
+      out.push(na.name + "." + na.outs[i].name + " -> " + nb.name + "." + nb.ins[j].name);
+    }
+  }
+
+  /**
+   * Serialize only the AI-facing structure (above the cut line).
+   */
+  function serializeTop(nodes, edges, groups, nodeSizes) {
+    const byId = {};
+    for (const n of nodes) {
+      byId[n.id] = n;
+    }
+    const grpList = Array.isArray(groups) ? groups : [];
+    const out = [HEADER, LEGEND, ""];
+
+    for (const n of nodes) {
       if (n.is_chain) {
         normalizeChain(n);
       }
-      const tag = n.is_group ? " [group]" : n.is_chain ? " [chain]" : "";
-      out.push("#".repeat(depth + 1) + " " + nodePath(byId, n.id) + tag);
+      const tag = n.is_chain ? " [chain]" : "";
+      out.push("## " + n.name + tag);
       if (n.desc !== "") {
         out.push("desc: " + n.desc);
       }
@@ -278,88 +350,26 @@
         }
       }
       out.push("");
-      _emitNodes(out, nodes, byId, n.id, depth + 1, order);
     }
-  }
 
-  function _connLines(out, edges, byId, scope) {
-    const grp = byId[scope] || null;
-    for (const e of edges) {
-      if (e.s !== scope) {
-        continue;
-      }
-      let l = "";
-      let r = "";
-      if (e.a === -1) {
-        if (!grp) {
-          continue;
+    if (grpList.length > 0) {
+      out.push("# groups");
+      for (const g of grpList) {
+        out.push("## " + g.name + " [group]");
+        if (g.desc !== "") {
+          out.push("desc: " + g.desc);
         }
-        const i = findPort(grp.ins, e.ap);
-        if (i < 0) {
-          continue;
+        out.push("members:");
+        const members = getGroupMembers(g, nodes, nodeSizes);
+        for (const m of members) {
+          out.push("  - " + m.name);
         }
-        l = "@in." + grp.ins[i].name;
-      } else {
-        const na = byId[e.a];
-        if (!na) {
-          continue;
-        }
-        const i = findPort(na.outs, e.ap);
-        if (i < 0) {
-          continue;
-        }
-        l = na.name + "." + na.outs[i].name;
-      }
-
-      if (e.b === -1) {
-        if (!grp) {
-          continue;
-        }
-        const j = findPort(grp.outs, e.bp);
-        if (j < 0) {
-          continue;
-        }
-        r = "@out." + grp.outs[j].name;
-      } else {
-        const nb = byId[e.b];
-        if (!nb) {
-          continue;
-        }
-        const j = findPort(nb.ins, e.bp);
-        if (j < 0) {
-          continue;
-        }
-        r = nb.name + "." + nb.ins[j].name;
-      }
-      out.push(l + " -> " + r);
-    }
-  }
-
-  /**
-   * Serialize only the AI-facing structure (above the cut line).
-   */
-  function serializeTop(nodes, edges) {
-    const byId = {};
-    for (const n of nodes) {
-      byId[n.id] = n;
-    }
-    const out = [HEADER, LEGEND, ""];
-    const order = [];
-    _emitNodes(out, nodes, byId, 0, 1, order);
-    out.push("# connections");
-    _connLines(out, edges, byId, 0);
-    for (const id of order) {
-      const n = byId[id];
-      if (!n || !n.is_group) {
-        continue;
-      }
-      const has = edges.some((e) => e.s === id);
-      if (has) {
         out.push("");
-        out.push("# connections in " + nodePath(byId, id));
-        _connLines(out, edges, byId, id);
       }
     }
+
+    out.push("# connections");
+    _connLines(out, edges, byId);
     return out.join("\n");
   }
 
@@ -369,63 +379,35 @@
 
   /**
    * Serialize structure plus GUI layout JSON below the cut line.
-   * views: map of scope id (0 or "0" = root) -> { scroll: {x, y}, zoom }
    */
-  function serializeFull(nodes, edges, views) {
-    const byId = {};
-    for (const n of nodes) {
-      byId[n.id] = n;
+  function serializeFull(nodes, edges, groups, view, nodeSizes) {
+    const grpList = Array.isArray(groups) ? groups : [];
+    let vwObj = view;
+    if (!Array.isArray(groups) && groups && typeof groups === "object") {
+      vwObj = groups[""] || groups["0"] || groups;
     }
-    const lay = {};
+
+    const layNodes = {};
     for (const n of nodes) {
-      const p = nodePath(byId, n.id);
-      lay[p] = [Math.round(n.pos.x), Math.round(n.pos.y)];
-      if (n.is_group) {
-        lay[p + "/@in"] = [Math.round(n.pin_in.x), Math.round(n.pin_in.y)];
-        lay[p + "/@out"] = [Math.round(n.pin_out.x), Math.round(n.pin_out.y)];
-      }
+      layNodes[n.name] = [Math.round(n.pos.x), Math.round(n.pos.y)];
+    }
+    const layGroups = {};
+    for (const g of grpList) {
+      layGroups[g.name] = {
+        pos: [Math.round(g.pos.x), Math.round(g.pos.y)],
+        size: [Math.round(g.size.w), Math.round(g.size.h)],
+        color: normalizeGroupColor(g.color),
+      };
     }
     const vw = {};
-    if (views && typeof views === "object") {
-      for (const rawId of Object.keys(views)) {
-        const id = Number(rawId);
-        if (id !== 0 && !Object.prototype.hasOwnProperty.call(byId, id)) {
-          continue;
-        }
-        const v = views[rawId];
-        if (!v || !v.scroll) {
-          continue;
-        }
-        const key = id !== 0 ? nodePath(byId, id) : "";
-        vw[key] = {
-          scroll: [Math.round(v.scroll.x), Math.round(v.scroll.y)],
-          zoom: _snap2(v.zoom),
-        };
-      }
+    if (vwObj && typeof vwObj === "object" && vwObj.scroll) {
+      vw[""] = {
+        scroll: [Math.round(vwObj.scroll.x), Math.round(vwObj.scroll.y)],
+        zoom: _snap2(vwObj.zoom),
+      };
     }
-    const layout = { nodes: lay, views: vw };
-    return serializeTop(nodes, edges) + "\n\n" + CUT + "\n" + JSON.stringify(layout);
-  }
-
-  function _getOrMake(nodes, byPath, path) {
-    if (Object.prototype.hasOwnProperty.call(byPath, path)) {
-      return byPath[path];
-    }
-    let parentId = 0;
-    let nm = path;
-    const slash = path.lastIndexOf("/");
-    if (slash >= 0) {
-      const pp = _getOrMake(nodes, byPath, path.slice(0, slash));
-      pp.is_group = true;
-      pp.is_chain = false;
-      parentId = pp.id;
-      nm = path.slice(slash + 1);
-    }
-    const n = makeNode(nodes.length + 1, nm, parentId);
-    n._path = path;
-    nodes.push(n);
-    byPath[path] = n;
-    return n;
+    const layout = { nodes: layNodes, groups: layGroups, views: vw };
+    return serializeTop(nodes, edges, grpList, nodeSizes) + "\n\n" + CUT + "\n" + JSON.stringify(layout);
   }
 
   function _addPort(list, nm, desc, uidCounter) {
@@ -444,7 +426,7 @@
 
   /**
    * Parse Archboard text (top-only or full with cut line + JSON layout).
-   * Forgivingly auto-creates missing nodes/ports and places nodes lacking layout coordinates.
+   * Supports visual group zones (# groups) and migrates legacy nested [group] syntax to root + zones.
    */
   function parse(text) {
     const linesAll = String(text == null ? "" : text)
@@ -490,16 +472,100 @@
     const uidCounter = [1];
     const warnings = [];
     const nodes = [];
-    const byPath = {};
+    const byNodeName = {};
+    const groups = [];
+    const byGroupName = {};
+    const legacyNodeMap = {};
+    const legacyGroupPaths = new Set();
     const conns = [];
+
+    let mode = "nodes"; // "nodes" | "legacy_group" | "groups" | "conn"
     let cur = null;
+    let curGroup = null;
     let section = "";
-    let inConn = false;
     let scopePath = "";
     let inFormatBlock = false;
     let formatFenceLen = 0;
     let formatBuf = [];
     let stageCtx = null;
+
+    function _getOrMakeGroup(rawName) {
+      const nm = clean(rawName);
+      if (nm === "") {
+        return null;
+      }
+      if (Object.prototype.hasOwnProperty.call(byGroupName, nm)) {
+        return byGroupName[nm];
+      }
+      const g = makeGroup(
+        groups.length + 1,
+        nm,
+        GROUP_COLORS[groups.length % GROUP_COLORS.length]
+      );
+      g._members = [];
+      g._memberSet = new Set();
+      groups.push(g);
+      byGroupName[nm] = g;
+      return g;
+    }
+
+    function _addGroupMember(g, nodeName) {
+      if (!g || !nodeName || g._memberSet.has(nodeName)) {
+        return;
+      }
+      g._memberSet.add(nodeName);
+      g._members.push(nodeName);
+    }
+
+    function _promoteNodeToGroup(name) {
+      const existing = byNodeName[name];
+      const g = _getOrMakeGroup(name);
+      if (existing) {
+        if (existing.desc && !g.desc) {
+          g.desc = existing.desc;
+        }
+        const idx = nodes.indexOf(existing);
+        if (idx >= 0) {
+          nodes.splice(idx, 1);
+        }
+        delete byNodeName[name];
+      }
+      return g;
+    }
+
+    function _getOrMakeNode(rawName, legacyFullPath) {
+      if (legacyFullPath && Object.prototype.hasOwnProperty.call(legacyNodeMap, legacyFullPath)) {
+        return legacyNodeMap[legacyFullPath];
+      }
+      const nm = clean(rawName);
+      if (nm === "") {
+        return null;
+      }
+      if (!legacyFullPath && Object.prototype.hasOwnProperty.call(byNodeName, nm)) {
+        return byNodeName[nm];
+      }
+      let finalName = nm;
+      if (Object.prototype.hasOwnProperty.call(byNodeName, finalName)) {
+        if (!legacyFullPath) {
+          return byNodeName[finalName];
+        }
+        let k = 2;
+        while (Object.prototype.hasOwnProperty.call(byNodeName, finalName + "_" + k)) {
+          k += 1;
+        }
+        finalName = finalName + "_" + k;
+      }
+      const n = makeNode(nodes.length + 1, finalName);
+      if (legacyFullPath) {
+        n._legacyPath = legacyFullPath;
+      }
+      nodes.push(n);
+      byNodeName[finalName] = n;
+      if (legacyFullPath) {
+        legacyNodeMap[legacyFullPath] = n;
+      }
+      return n;
+    }
 
     function flushFormat() {
       if (cur !== null && formatBuf.length > 0) {
@@ -514,7 +580,7 @@
     }
 
     function appendStageOrTrans(extraRaw, isUi) {
-      if (!stageCtx || stageCtx.field === "") {
+      if (!stageCtx || stageCtx.field === "" || cur === null) {
         return;
       }
       if (stageCtx.kind === "stage") {
@@ -602,7 +668,6 @@
       const allowHeading = section !== "stages" || indent === 0;
       if (allowHeading && hc >= 2 && line.slice(hc, hc + 1) === " ") {
         flushFormat();
-        inConn = false;
         section = "";
         stageCtx = null;
         let title = line.slice(hc + 1).trim();
@@ -615,37 +680,110 @@
           isChain = true;
           title = title.slice(0, title.length - 7).trim();
         }
+
+        if (mode === "groups") {
+          cur = null;
+          curGroup = _getOrMakeGroup(title);
+          continue;
+        }
+
         const path = cleanPath(title);
         if (path === "") {
           cur = null;
+          curGroup = null;
+          mode = "nodes";
+        } else if (isGroup) {
+          // Legacy nested group header outside # groups -> migrate to visual group zone
+          const parts = path.split("/");
+          const topName = parts[0];
+          legacyGroupPaths.add(path);
+          curGroup = _promoteNodeToGroup(topName);
+          cur = null;
+          mode = "legacy_group";
+        } else if (path.includes("/")) {
+          // Legacy child node (e.g. ### Group/Child) -> flatten to root + add to top group
+          mode = "nodes";
+          const parts = path.split("/");
+          const topName = parts[0];
+          const leafName = parts[parts.length - 1];
+          legacyGroupPaths.add(parts.slice(0, parts.length - 1).join("/"));
+          const grp = _promoteNodeToGroup(topName);
+          cur = _getOrMakeNode(leafName, path);
+          if (cur) {
+            if (isChain) {
+              cur.is_chain = true;
+            }
+            _addGroupMember(grp, cur.name);
+          }
+          curGroup = null;
         } else {
-          cur = _getOrMake(nodes, byPath, path);
-          if (isGroup) {
-            cur.is_group = true;
-            cur.is_chain = false;
-          } else if (isChain && !cur.is_group) {
+          mode = "nodes";
+          curGroup = null;
+          cur = _getOrMakeNode(path, null);
+          if (cur && isChain) {
             cur.is_chain = true;
           }
         }
       } else if (allowHeading && hc === 1 && line.slice(1, 2) === " ") {
         flushFormat();
         cur = null;
+        curGroup = null;
         section = "";
         stageCtx = null;
-        let rest = line.slice(2).trim();
-        inConn = rest.toLowerCase().startsWith("connections");
         scopePath = "";
-        if (inConn) {
+        let rest = line.slice(2).trim();
+        const lower = rest.toLowerCase();
+        if (lower.startsWith("groups")) {
+          mode = "groups";
+        } else if (lower.startsWith("connections")) {
+          mode = "conn";
           rest = rest.slice(11).trim();
           if (rest.startsWith("in ") && !rest.includes("(root)")) {
             scopePath = cleanPath(rest.slice(3));
+            if (scopePath !== "") {
+              legacyGroupPaths.add(scopePath);
+            }
           }
+        } else {
+          mode = "nodes";
         }
-      } else if (inConn || (cur === null && line.includes("->"))) {
+      } else if (mode === "conn" || (cur === null && curGroup === null && line.includes("->"))) {
         if (line.includes("->")) {
           conns.push([scopePath, line]);
         }
-      } else if (cur !== null) {
+      } else if (mode === "groups" && curGroup !== null) {
+        if (line.startsWith("desc:")) {
+          section = "";
+          curGroup.desc = cleanDesc(line.slice(5));
+        } else if (line.startsWith("color:")) {
+          section = "";
+          curGroup.color = normalizeGroupColor(line.slice(6));
+        } else if (line.startsWith("members:")) {
+          section = "members";
+          const rest2 = line.slice(8).trim();
+          for (const mnRaw of rest2.split(",")) {
+            const mn = clean(mnRaw);
+            if (mn !== "") {
+              const mNode = _getOrMakeNode(mn, null);
+              if (mNode) {
+                _addGroupMember(curGroup, mNode.name);
+              }
+            }
+          }
+        } else if (line.startsWith("- ") && section === "members") {
+          const mn = clean(line.slice(2));
+          if (mn !== "") {
+            const mNode = _getOrMakeNode(mn, null);
+            if (mNode) {
+              _addGroupMember(curGroup, mNode.name);
+            }
+          }
+        }
+      } else if (mode === "legacy_group" && curGroup !== null) {
+        if (line.startsWith("desc:")) {
+          curGroup.desc = cleanDesc(line.slice(5));
+        }
+      } else if (mode === "nodes" && cur !== null) {
         if (section === "stages") {
           if (indent === 0 && /^(desc|in|out|format|stages)\s*:/i.test(line)) {
             section = "";
@@ -738,9 +876,7 @@
             _addPort(section === "in" ? cur.ins : cur.outs, pname, pdesc, uidCounter);
           }
         } else if (line.startsWith("format:")) {
-          if (!cur.is_group) {
-            cur.is_chain = true;
-          }
+          cur.is_chain = true;
           stageCtx = null;
           const after = line.slice(7).trim();
           const fenceSame = /^(`{3,})([^`]*)$/.exec(after);
@@ -757,9 +893,7 @@
             formatBuf = [];
           }
         } else if (line.startsWith("stages:")) {
-          if (!cur.is_group) {
-            cur.is_chain = true;
-          }
+          cur.is_chain = true;
           section = "stages";
           stageCtx = null;
         }
@@ -773,18 +907,19 @@
     }
     flushFormat();
 
+    // Normalize chain nodes and re-index node IDs cleanly after any legacy promotions
+    for (let i = 0; i < nodes.length; i++) {
+      nodes[i].id = i + 1;
+      if (nodes[i].is_chain) {
+        normalizeChain(nodes[i]);
+      }
+    }
+
+    let legacyPinWarned = false;
     const edges = [];
     for (const item of conns) {
       const sp = item[0];
       const c = item[1];
-      let scope = null;
-      let sid = 0;
-      if (sp !== "") {
-        scope = _getOrMake(nodes, byPath, sp);
-        scope.is_group = true;
-        scope.is_chain = false;
-        sid = scope.id;
-      }
       const parts = c.split("->");
       if (parts.length !== 2) {
         warnings.push("연결 형식 오류: " + c);
@@ -806,48 +941,43 @@
         warnings.push("연결 형식 오류: " + c);
         continue;
       }
+
+      if (an === "@in" || bn === "@out") {
+        if (!legacyPinWarned) {
+          warnings.push("구버전 그룹 경계(@in/@out) 연결은 시각 구역 전환에 따라 제외되었습니다");
+          legacyPinWarned = true;
+        }
+        continue;
+      }
+
       const prefix = sp !== "" ? sp + "/" : "";
-      const e = { s: sid, a: 0, ap: 0, b: 0, bp: 0 };
-
-      if (an === "@in") {
-        if (!scope) {
-          warnings.push("루트에서는 @in 사용 불가: " + c);
-          continue;
-        }
-        const i = _addPort(scope.ins, apn, "", uidCounter);
-        e.a = -1;
-        e.ap = scope.ins[i].uid;
-      } else {
-        const na = _getOrMake(nodes, byPath, prefix + clean(an));
-        if (findPortByName(na.outs, apn) < 0) {
-          warnings.push(`${na.name}에 없던 출력 포트 '${apn}' 자동 추가`);
-        }
-        const i = _addPort(na.outs, apn, "", uidCounter);
-        e.a = na.id;
-        e.ap = na.outs[i].uid;
+      const aPath = prefix !== "" ? prefix + clean(an) : null;
+      const bPath = prefix !== "" ? prefix + clean(bn) : null;
+      const na = _getOrMakeNode(an, aPath);
+      const nb = _getOrMakeNode(bn, bPath);
+      if (!na || !nb || na.id === nb.id) {
+        continue;
       }
 
-      if (bn === "@out") {
-        if (!scope) {
-          warnings.push("루트에서는 @out 사용 불가: " + c);
-          continue;
-        }
-        const j = _addPort(scope.outs, bpn, "", uidCounter);
-        e.b = -1;
-        e.bp = scope.outs[j].uid;
-      } else {
-        const nb = _getOrMake(nodes, byPath, prefix + clean(bn));
-        if (findPortByName(nb.ins, bpn) < 0) {
-          warnings.push(`${nb.name}에 없던 입력 포트 '${bpn}' 자동 추가`);
-        }
-        const j = _addPort(nb.ins, bpn, "", uidCounter);
-        e.b = nb.id;
-        e.bp = nb.ins[j].uid;
+      if (sp !== "") {
+        const topGrp = _getOrMakeGroup(sp.split("/")[0]);
+        _addGroupMember(topGrp, na.name);
+        _addGroupMember(topGrp, nb.name);
       }
 
+      if (findPortByName(na.outs, apn) < 0) {
+        warnings.push(`${na.name}에 없던 출력 포트 '${apn}' 자동 추가`);
+      }
+      const i = _addPort(na.outs, apn, "", uidCounter);
+
+      if (findPortByName(nb.ins, bpn) < 0) {
+        warnings.push(`${nb.name}에 없던 입력 포트 '${bpn}' 자동 추가`);
+      }
+      const j = _addPort(nb.ins, bpn, "", uidCounter);
+
+      const e = { s: 0, a: na.id, ap: na.outs[i].uid, b: nb.id, bp: nb.ins[j].uid };
       const dup = edges.some(
         (x) =>
-          x.s === e.s &&
           x.a === e.a &&
           x.ap === e.ap &&
           x.b === e.b &&
@@ -858,62 +988,251 @@
       }
     }
 
+    // Re-sync node IDs in case connection auto-creation added nodes
+    for (let i = 0; i < nodes.length; i++) {
+      nodes[i].id = i + 1;
+    }
+
+    // 1. Restore explicit node coordinates
     const layNodes =
       layout.nodes && typeof layout.nodes === "object" && !Array.isArray(layout.nodes)
         ? layout.nodes
         : {};
-    const counters = {};
+    const nodeHasPos = new Set();
     for (const n of nodes) {
-      if (n.is_group) {
-        n.is_chain = false;
-      } else if (n.is_chain) {
-        normalizeChain(n);
-      }
-      const path = n._path;
-      const p = layNodes[path];
+      const p = layNodes[n.name] || (n._legacyPath ? layNodes[n._legacyPath] : null);
       if (Array.isArray(p) && p.length === 2) {
         n.pos = { x: Number(p[0]) || 0, y: Number(p[1]) || 0 };
-      } else {
-        const k = counters[n.parent] || 0;
-        counters[n.parent] = k + 1;
-        n.pos = {
-          x: 40 + (k % 4) * 320,
-          y: 40 + Math.floor(k / 4) * 260,
-        };
+        nodeHasPos.add(n.id);
       }
-      const pi = layNodes[path + "/@in"];
-      if (Array.isArray(pi) && pi.length === 2) {
-        n.pin_in = { x: Number(pi[0]) || 0, y: Number(pi[1]) || 0 };
-      }
-      const po = layNodes[path + "/@out"];
-      if (Array.isArray(po) && po.length === 2) {
-        n.pin_out = { x: Number(po[0]) || 0, y: Number(po[1]) || 0 };
-      }
-      delete n._path;
     }
 
-    const views = {};
-    if (layout.views && typeof layout.views === "object" && !Array.isArray(layout.views)) {
-      for (const k of Object.keys(layout.views)) {
-        const v = layout.views[k];
-        if (v && typeof v === "object" && Array.isArray(v.scroll) && v.scroll.length === 2) {
-          views[String(k)] = {
-            scroll: {
-              x: Number(v.scroll[0]) || 0,
-              y: Number(v.scroll[1]) || 0,
-            },
-            zoom: _clamp(Number(v.zoom !== undefined ? v.zoom : 1.0) || 1.0, 0.2, 2.0),
-          };
+    // 2. Restore explicit group coordinates/sizes/colors
+    const layGroups =
+      layout.groups && typeof layout.groups === "object" && !Array.isArray(layout.groups)
+        ? layout.groups
+        : {};
+    const groupHasLayout = new Set();
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      g.id = i + 1;
+      const lg = layGroups[g.name];
+      if (lg && typeof lg === "object") {
+        if (lg.color) {
+          g.color = normalizeGroupColor(lg.color);
         }
+        if (
+          Array.isArray(lg.pos) &&
+          lg.pos.length === 2 &&
+          Array.isArray(lg.size) &&
+          lg.size.length === 2
+        ) {
+          g.pos = { x: Number(lg.pos[0]) || 0, y: Number(lg.pos[1]) || 0 };
+          g.size = {
+            w: Math.max(220, Number(lg.size[0]) || 460),
+            h: Math.max(140, Number(lg.size[1]) || 300),
+          };
+          groupHasLayout.add(g.id);
+        }
+      }
+    }
+
+    // 3. Auto-place groups lacking explicit layout and their unplaced member nodes
+    let cursorX = 40;
+    let cursorY = 40;
+    let rowMaxH = 0;
+    for (const g of groups) {
+      if (groupHasLayout.has(g.id)) {
+        const members = g._members.map((nm) => byNodeName[nm]).filter(Boolean);
+        const unplaced = members.filter((m) => !nodeHasPos.has(m.id));
+        if (unplaced.length > 0) {
+          let rx = g.pos.x + 36;
+          let ry = g.pos.y + 64;
+          let rMaxH = 0;
+          for (const m of unplaced) {
+            const sz = estimateNodeSize(m);
+            if (rx > g.pos.x + 36 && rx + sz.w > g.pos.x + g.size.w - 24) {
+              rx = g.pos.x + 36;
+              ry += rMaxH + 32;
+              rMaxH = 0;
+            }
+            m.pos = { x: rx, y: ry };
+            nodeHasPos.add(m.id);
+            g.size.w = Math.max(g.size.w, rx + sz.w - g.pos.x + 36);
+            g.size.h = Math.max(g.size.h, ry + sz.h - g.pos.y + 36);
+            rx += sz.w + 36;
+            rMaxH = Math.max(rMaxH, sz.h);
+          }
+        }
+        continue;
+      }
+
+      const members = g._members.map((nm) => byNodeName[nm]).filter(Boolean);
+      const placed = members.filter((m) => nodeHasPos.has(m.id));
+      const unplaced = members.filter((m) => !nodeHasPos.has(m.id));
+
+      if (members.length === 0) {
+        if (cursorX > 40 && cursorX + 460 > 1500) {
+          cursorX = 40;
+          cursorY += rowMaxH + 48;
+          rowMaxH = 0;
+        }
+        g.pos = { x: cursorX, y: cursorY };
+        g.size = { w: 460, h: 300 };
+        cursorX += g.size.w + 48;
+        rowMaxH = Math.max(rowMaxH, g.size.h);
+        continue;
+      }
+
+      if (placed.length > 0 && unplaced.length === 0) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const m of placed) {
+          const sz = estimateNodeSize(m);
+          minX = Math.min(minX, m.pos.x);
+          minY = Math.min(minY, m.pos.y);
+          maxX = Math.max(maxX, m.pos.x + sz.w);
+          maxY = Math.max(maxY, m.pos.y + sz.h);
+        }
+        g.pos = { x: minX - 36, y: minY - 64 };
+        g.size = {
+          w: Math.max(300, maxX - minX + 72),
+          h: Math.max(180, maxY - minY + 100),
+        };
+        continue;
+      }
+
+      if (placed.length === 0) {
+        let rx = 0;
+        let ry = 0;
+        let rMaxH = 0;
+        let contentW = 0;
+        let contentH = 0;
+        for (const m of unplaced) {
+          const sz = estimateNodeSize(m);
+          if (rx > 0 && rx + sz.w > 760) {
+            rx = 0;
+            ry += rMaxH + 32;
+            rMaxH = 0;
+          }
+          m._relPos = { x: rx, y: ry };
+          contentW = Math.max(contentW, rx + sz.w);
+          contentH = Math.max(contentH, ry + sz.h);
+          rx += sz.w + 36;
+          rMaxH = Math.max(rMaxH, sz.h);
+        }
+        const gw = Math.max(360, contentW + 72);
+        const gh = Math.max(200, contentH + 100);
+        if (cursorX > 40 && cursorX + gw > 1500) {
+          cursorX = 40;
+          cursorY += rowMaxH + 48;
+          rowMaxH = 0;
+        }
+        g.pos = { x: cursorX, y: cursorY };
+        g.size = { w: gw, h: gh };
+        for (const m of unplaced) {
+          m.pos = { x: g.pos.x + 36 + m._relPos.x, y: g.pos.y + 64 + m._relPos.y };
+          delete m._relPos;
+          nodeHasPos.add(m.id);
+        }
+        cursorX += gw + 48;
+        rowMaxH = Math.max(rowMaxH, gh);
+      } else {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const m of placed) {
+          const sz = estimateNodeSize(m);
+          minX = Math.min(minX, m.pos.x);
+          minY = Math.min(minY, m.pos.y);
+          maxX = Math.max(maxX, m.pos.x + sz.w);
+          maxY = Math.max(maxY, m.pos.y + sz.h);
+        }
+        let rx = minX;
+        let ry = maxY + 32;
+        let rMaxH = 0;
+        for (const m of unplaced) {
+          const sz = estimateNodeSize(m);
+          if (rx > minX && rx + sz.w > minX + 760) {
+            rx = minX;
+            ry += rMaxH + 32;
+            rMaxH = 0;
+          }
+          m.pos = { x: rx, y: ry };
+          nodeHasPos.add(m.id);
+          maxX = Math.max(maxX, rx + sz.w);
+          maxY = Math.max(maxY, ry + sz.h);
+          rx += sz.w + 36;
+          rMaxH = Math.max(rMaxH, sz.h);
+        }
+        g.pos = { x: minX - 36, y: minY - 64 };
+        g.size = {
+          w: Math.max(300, maxX - minX + 72),
+          h: Math.max(180, maxY - minY + 100),
+        };
+      }
+    }
+
+    // 4. Auto-place remaining ungrouped nodes below existing groups/placed nodes
+    let maxExistingY = 0;
+    for (const g of groups) {
+      maxExistingY = Math.max(maxExistingY, g.pos.y + g.size.h);
+    }
+    for (const n of nodes) {
+      if (nodeHasPos.has(n.id)) {
+        const sz = estimateNodeSize(n);
+        maxExistingY = Math.max(maxExistingY, n.pos.y + sz.h);
+      }
+    }
+    let ux = 40;
+    let uy = maxExistingY > 0 ? maxExistingY + 60 : 40;
+    let uRowMaxH = 0;
+    for (const n of nodes) {
+      if (!nodeHasPos.has(n.id)) {
+        const sz = estimateNodeSize(n);
+        if (ux > 40 && ux + sz.w > 1360) {
+          ux = 40;
+          uy += uRowMaxH + 40;
+          uRowMaxH = 0;
+        }
+        n.pos = { x: ux, y: uy };
+        nodeHasPos.add(n.id);
+        ux += sz.w + 48;
+        uRowMaxH = Math.max(uRowMaxH, sz.h);
+      }
+      delete n._legacyPath;
+    }
+
+    for (const g of groups) {
+      delete g._members;
+      delete g._memberSet;
+    }
+
+    let view = null;
+    if (layout.views && typeof layout.views === "object" && !Array.isArray(layout.views)) {
+      const v = layout.views[""] || layout.views["0"] || null;
+      if (v && typeof v === "object" && Array.isArray(v.scroll) && v.scroll.length === 2) {
+        view = {
+          scroll: {
+            x: Number(v.scroll[0]) || 0,
+            y: Number(v.scroll[1]) || 0,
+          },
+          zoom: _clamp(Number(v.zoom !== undefined ? v.zoom : 1.0) || 1.0, 0.2, 2.0),
+        };
       }
     }
 
     return {
       nodes: nodes,
       edges: edges,
+      groups: groups,
       next_id: nodes.length + 1,
+      next_group_id: groups.length + 1,
       next_uid: uidCounter[0],
-      views: views,
+      view: view,
       warnings: warnings,
     };
   }
@@ -922,7 +1241,13 @@
     CUT: CUT,
     HEADER: HEADER,
     LEGEND: LEGEND,
+    GROUP_COLORS: GROUP_COLORS,
+    normalizeGroupColor: normalizeGroupColor,
     makeNode: makeNode,
+    makeGroup: makeGroup,
+    estimateNodeSize: estimateNodeSize,
+    isNodeInGroup: isNodeInGroup,
+    getGroupMembers: getGroupMembers,
     clean: clean,
     cleanPort: cleanPort,
     cleanDesc: cleanDesc,
@@ -933,7 +1258,6 @@
     cleanPath: cleanPath,
     findPort: findPort,
     findPortByName: findPortByName,
-    nodePath: nodePath,
     serializeTop: serializeTop,
     serializeFull: serializeFull,
     parse: parse,
