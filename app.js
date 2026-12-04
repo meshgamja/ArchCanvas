@@ -571,7 +571,8 @@
     const el = document.createElement("div");
     const key = `n${n.id}`;
     const isChain = Boolean(n.is_chain);
-    el.className = `graph-node${isChain ? " is-chain" : ""}${state.selectedNodeKey === key ? " selected" : ""}`;
+    const isUi = Boolean(n.is_ui);
+    el.className = `graph-node${isChain ? " is-chain" : ""}${isUi ? " is-ui" : ""}${state.selectedNodeKey === key ? " selected" : ""}`;
     el.dataset.key = key;
     el.dataset.id = String(n.id);
     el.style.left = `${n.pos.x}px`;
@@ -581,7 +582,7 @@
     header.className = "node-header";
     const title = document.createElement("div");
     title.className = "node-title";
-    title.textContent = (isChain ? "⟫ " : "") + n.name;
+    title.textContent = (isChain ? "⟫ " : isUi ? "▣ " : "") + n.name;
     header.appendChild(title);
 
     if (isChain) {
@@ -603,6 +604,29 @@
       eb.addEventListener("click", (ev) => {
         ev.stopPropagation();
         openChainModal(n.id, "edit", -1);
+      });
+      hr.appendChild(eb);
+      header.appendChild(hr);
+    } else if (isUi) {
+      ArchFormat.normalizeUiScreen(n);
+      const hr = document.createElement("div");
+      hr.className = "node-header-right";
+
+      const sc = n.ui_screen || { base_res: { w: 1280, h: 720 }, elements: [] };
+      const uiBadge = document.createElement("span");
+      uiBadge.className = "ui-meta-badge";
+      uiBadge.textContent = `${sc.base_res.w}×${sc.base_res.h} · ${sc.elements.length}요소`;
+      hr.appendChild(uiBadge);
+
+      const eb = document.createElement("button");
+      eb.className = "node-edit-btn";
+      eb.type = "button";
+      eb.textContent = "✎";
+      eb.title = "UI 화면 에디터 열기";
+      eb.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      eb.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openUiModal(n.id);
       });
       hr.appendChild(eb);
       header.appendChild(hr);
@@ -631,13 +655,15 @@
         emptyMsg.textContent = "더블클릭하거나 ✎를 눌러 단계를 추가하세요";
         el.appendChild(emptyMsg);
       }
+    } else if (isUi && window.UIEditor && typeof window.UIEditor.renderMiniPreview === "function") {
+      el.appendChild(window.UIEditor.renderMiniPreview(n));
     }
 
     const body = document.createElement("div");
     body.className = "node-body";
     const rows = Math.max(n.ins.length, n.outs.length);
     if (rows === 0) {
-      if (isChain) {
+      if (isChain || isUi) {
         body.classList.add("is-empty");
       } else {
         const sp = document.createElement("div");
@@ -682,6 +708,8 @@
       cancelLongPress();
       if (isChain) {
         openChainModal(n.id, "view", -1);
+      } else if (isUi) {
+        openUiModal(n.id);
       } else {
         openEdit(n.id);
       }
@@ -697,6 +725,8 @@
         const chev = ev.target.closest(".chain-chevron");
         const stIdx = chev ? Number(chev.dataset.stageIdx) : -1;
         openChainModal(n.id, "view", Number.isFinite(stIdx) ? stIdx : -1);
+      } else if (isUi) {
+        openUiModal(n.id);
       } else {
         openEdit(n.id);
       }
@@ -1261,6 +1291,27 @@
     openChainModal(n.id, "edit", -1);
   }
 
+  function addUiScreen() {
+    const vw = viewport.clientWidth || 800;
+    const vh = viewport.clientHeight || 500;
+    const pos = {
+      x: (state.scroll.x + vw * 0.5) / state.zoom - 150,
+      y: (state.scroll.y + vh * 0.5) / state.zoom - 125,
+    };
+    const n = ArchFormat.makeNode(
+      state.nextId,
+      uniqueName("UIScreen", -1)
+    );
+    n.pos = pos;
+    n.is_ui = true;
+    n.ui_screen = ArchFormat.makeDefaultUiScreen();
+    state.nextId += 1;
+    state.nodes.push(n);
+    rebuild();
+    commit();
+    openUiModal(n.id);
+  }
+
   function addPortRow(box, uid, pname, pdesc, focus, onRemove) {
     const row = document.createElement("div");
     row.className = "edit-port-row";
@@ -1370,6 +1421,10 @@
     }
     if (n.is_chain) {
       openChainModal(id, "view", -1);
+      return;
+    }
+    if (n.is_ui) {
+      openUiModal(id);
       return;
     }
     state.editingId = id;
@@ -1502,8 +1557,43 @@
       !editModal.classList.contains("hidden") ||
       !zoneModal.classList.contains("hidden") ||
       !chainModal.classList.contains("hidden") ||
-      !pasteModal.classList.contains("hidden")
+      !pasteModal.classList.contains("hidden") ||
+      Boolean(window.UIEditor && window.UIEditor.isOpen())
     );
+  }
+
+  function openUiModal(id) {
+    const n = findNode(id);
+    if (!n || !window.UIEditor) {
+      return;
+    }
+    window.UIEditor.open(n, {
+      addPortRow: addPortRow,
+      readPortRows: readPortRows,
+      onApply: (payload) => {
+        const target = findNode(payload.nodeId);
+        if (!target) {
+          return;
+        }
+        pruneNodePortEdges(target.id, payload.ins, payload.outs);
+        target.name = uniqueName(payload.name, target.id);
+        target.desc = ArchFormat.cleanDesc(payload.desc);
+        target.is_ui = true;
+        target.ins = payload.ins;
+        target.outs = payload.outs;
+        target.ui_screen = payload.ui_screen;
+        ArchFormat.normalizeUiScreen(target);
+        rebuild();
+        commit();
+        setStatus("UI 화면 노드가 저장되었습니다.");
+      },
+      onDelete: (nid) => {
+        removeNode(nid);
+        rebuild();
+        commit();
+        setStatus("UI 화면 노드가 삭제되었습니다.");
+      },
+    });
   }
 
   function cloneChainDraft(n) {
@@ -2451,6 +2541,7 @@
   document.getElementById("btn-add-node").addEventListener("click", addNode);
   document.getElementById("btn-add-group").addEventListener("click", addGroup);
   document.getElementById("btn-add-chain").addEventListener("click", addChain);
+  document.getElementById("btn-add-ui").addEventListener("click", addUiScreen);
   document.getElementById("btn-copy-top").addEventListener("click", () => {
     copyToClipboard(serializeText(false), "구조만 복사됨 (AI용, 절취선 위쪽).");
   });
@@ -2640,6 +2731,11 @@
 
   // 키보드 단축키
   window.addEventListener("keydown", (ev) => {
+    if (window.UIEditor && window.UIEditor.isOpen()) {
+      if (window.UIEditor.handleKeyDown(ev)) {
+        return;
+      }
+    }
     const activeTag = document.activeElement ? document.activeElement.tagName : "";
     const inField = activeTag === "INPUT" || activeTag === "TEXTAREA";
 

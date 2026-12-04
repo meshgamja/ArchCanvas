@@ -10,6 +10,7 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="stylesheet" href="styles.css" />
   <script defer src="arch-format.js"></script>
+  <script defer src="ui-editor.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -23,6 +24,7 @@
         <button id="btn-add-node" class="tb-btn tb-primary" type="button">＋노드</button>
         <button id="btn-add-group" class="tb-btn tb-group" type="button">＋그룹</button>
         <button id="btn-add-chain" class="tb-btn tb-chain" type="button">＋연쇄</button>
+        <button id="btn-add-ui" class="tb-btn tb-ui" type="button">＋UI화면</button>
         <button id="btn-copy-top" class="tb-btn" type="button">복사(AI용)</button>
         <button id="btn-paste" class="tb-btn" type="button">붙여넣기</button>
         <div class="menu-wrap">
@@ -200,6 +202,102 @@
           <button id="btn-chain-apply" class="tb-btn tb-primary hidden" type="button">적용</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- UI 화면 전체화면 스튜디오 에디터 -->
+  <div id="ui-editor-view" class="ui-editor-screen hidden" role="region" aria-label="UI 화면 에디터">
+    <header class="ui-editor-topbar">
+      <div class="ui-modal-title-wrap">
+        <button id="btn-ui-back" class="tb-btn ui-back-btn" type="button">← 보드</button>
+        <span class="ui-modal-badge">▣</span>
+        <h2 id="ui-modal-title" class="ui-editor-title">UI 화면</h2>
+        <span id="ui-base-res-badge" class="ui-base-res-badge">기준 1280×720 (16:9)</span>
+      </div>
+
+      <div id="ui-palette" class="ui-palette" role="toolbar" aria-label="UI 요소 추가">
+        <button class="mini-btn" type="button" data-add-type="panel">＋ 패널</button>
+        <button class="mini-btn" type="button" data-add-type="button">＋ 버튼</button>
+        <button class="mini-btn ui-btn-toolbar-add" type="button" data-add-type="toolbar">＋ 세로툴바</button>
+        <button class="mini-btn" type="button" data-add-type="text">＋ 텍스트</button>
+        <button class="mini-btn" type="button" data-add-type="input">＋ 입력창</button>
+        <button class="mini-btn" type="button" data-add-type="image">＋ 이미지</button>
+        <button class="mini-btn" type="button" data-add-type="list">＋ 목록</button>
+      </div>
+
+      <div class="ui-modal-header-actions">
+        <button id="btn-ui-split-screen" class="mini-btn ui-btn-split" type="button" title="화면을 Blender 스타일 영역(Area)으로 분할">◫ 영역 분할</button>
+        <select id="ui-preview-select" class="ui-preview-select" aria-label="미리보기 해상도"></select>
+        <div class="ui-zoom-group" role="group" aria-label="화면 확대 축소">
+          <button id="btn-ui-zoom-out" class="mini-btn ui-zoom-btn" type="button" title="축소">−</button>
+          <button id="ui-zoom-badge" class="mini-btn ui-zoom-readout" type="button" title="클릭하여 100%로 초기화">100%</button>
+          <button id="btn-ui-zoom-in" class="mini-btn ui-zoom-btn" type="button" title="확대">＋</button>
+          <button id="btn-ui-zoom-fit" class="mini-btn" type="button" title="화면에 맞추기 (Ctrl+0)">맞춤</button>
+        </div>
+        <button id="btn-ui-snap" class="mini-btn ui-toggle-btn active" type="button" aria-pressed="true" title="8px 격자 스냅">스냅</button>
+        <button id="btn-ui-guides" class="mini-btn ui-toggle-btn active" type="button" aria-pressed="true" title="기준점/피벗 가이드선 표시">기준선</button>
+        <button id="btn-ui-delete" class="tb-btn tb-danger ui-top-action-btn" type="button">노드 삭제</button>
+        <button id="btn-ui-cancel" class="tb-btn ui-top-action-btn" type="button">취소</button>
+        <button id="btn-ui-apply" class="tb-btn tb-primary ui-top-action-btn" type="button">적용</button>
+      </div>
+    </header>
+
+    <div class="ui-studio-body">
+      <aside class="ui-sidebar-left">
+        <div class="ui-side-section">
+          <label class="field-label" for="ui-node-name">화면 이름</label>
+          <input id="ui-node-name" class="text-input" type="text" autocomplete="off" placeholder="예: MainHUD" />
+          <label class="field-label" for="ui-node-desc">화면 설명</label>
+          <textarea id="ui-node-desc" class="text-input ui-node-desc-input" rows="2" placeholder="이 화면의 역할과 AI 구현 지침을 적어주세요"></textarea>
+        </div>
+
+        <div class="ui-side-section ui-area-section">
+          <div class="port-section-head">
+            <span class="field-label">화면 영역 (Areas)</span>
+            <span id="ui-area-count" class="ui-layer-count">전체</span>
+          </div>
+          <div id="ui-area-list" class="ui-layer-list"></div>
+        </div>
+
+        <div class="ui-side-section ui-layer-section">
+          <div class="port-section-head">
+            <span class="field-label">요소 목록</span>
+            <span id="ui-layer-count" class="ui-layer-count">0개</span>
+          </div>
+          <div id="ui-layer-list" class="ui-layer-list"></div>
+        </div>
+
+        <details id="ui-ports-details" class="chain-ports-details">
+          <summary id="ui-ports-summary">외부 입출력 포트 (입력 0 · 출력 0)</summary>
+          <div class="chain-ports-details-body">
+            <div class="port-section">
+              <div class="port-section-head">
+                <span class="field-label">입력 (왼쪽)</span>
+                <button id="btn-ui-add-in" class="mini-btn" type="button">＋ 입력</button>
+              </div>
+              <div id="ui-in-box" class="port-list"></div>
+            </div>
+            <div class="port-section">
+              <div class="port-section-head">
+                <span class="field-label">출력 (오른쪽)</span>
+                <button id="btn-ui-add-out" class="mini-btn" type="button">＋ 출력</button>
+              </div>
+              <div id="ui-out-box" class="port-list"></div>
+            </div>
+          </div>
+        </details>
+      </aside>
+
+      <section class="ui-stage-wrap">
+        <div id="ui-stage-hud" class="ui-stage-hud"></div>
+        <div id="ui-stage-viewport" class="ui-stage-viewport">
+          <div id="ui-stage-world" class="ui-stage-world">
+            <div id="ui-stage-screen" class="ui-stage-screen"></div>
+          </div>
+        </div>
+      </section>
+
+      <aside id="ui-inspector" class="ui-sidebar-right"></aside>
     </div>
   </div>
 

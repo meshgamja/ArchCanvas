@@ -4,9 +4,14 @@
   const CUT = "----- ✂ 절취선 · 이 아래는 GUI 전용 (AI에게 보여주지 마세요) -----";
   const HEADER = "# Archboard v1";
   const LEGEND =
-    "> 노드 = 클래스. [chain] = 순차 공정 연쇄노드(stages = 단계별 사용 UI·조작·설명, 인접 단계 간 -> 올린다 / <- 내린다 전환). [group] = 노드 뒤에 깔리는 시각적 소속 구역(포트 없음, members = 구역 안의 소속 노드). in = 받는 소통, out = 내보내는 소통. 연결은 보내는노드.출력 -> 받는노드.입력 으로 표현한다.";
+    "> 노드 = 클래스. [chain] = 순차 공정 연쇄노드(stages = 단계별 사용 UI·조작·설명, 인접 단계 간 -> 올린다 / <- 내린다 전환). [ui] = 16:9 모의 화면 노드(screen = 기준 해상도, areas = 화면 분할 영역 트리, elements = anchor/pivot/pos/size/scale_mode 기반 UI 요소 및 정사각 toolbar 배치). [group] = 노드 뒤에 깔리는 시각적 소속 구역(포트 없음, members = 구역 안의 소속 노드). in = 받는 소통, out = 내보내는 소통. 연결은 보내는노드.출력 -> 받는노드.입력 으로 표현한다.";
 
   const GROUP_COLORS = ["blue", "teal", "emerald", "purple", "amber", "rose", "slate"];
+  const UI_ANCHORS = ["tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br"];
+  const UI_ELEMENT_TYPES = ["panel", "button", "toolbar", "text", "input", "image", "list"];
+  const UI_SCALE_MODES = ["scale", "fixed", "stretch"];
+  const UI_ELEMENT_COLORS = ["slate", "blue", "emerald", "amber", "purple", "rose"];
+  const UI_AREA_ROLES = ["viewport", "inspector", "outliner", "toolbar", "timeline", "console", "custom"];
 
   /**
    * Normalize a group zone color name against the preset palette.
@@ -14,6 +19,17 @@
   function normalizeGroupColor(c) {
     const s = String(c == null ? "" : c).trim().toLowerCase();
     return GROUP_COLORS.includes(s) ? s : GROUP_COLORS[0];
+  }
+
+  /**
+   * Create a default 16:9 720p UI screen specification.
+   */
+  function makeDefaultUiScreen() {
+    return {
+      base_res: { w: 1280, h: 720 },
+      areas: null,
+      elements: [],
+    };
   }
 
   /**
@@ -31,6 +47,8 @@
       stages: [],
       transitions: [],
       ascii_format: "",
+      is_ui: false,
+      ui_screen: null,
     };
   }
 
@@ -156,6 +174,166 @@
     return node;
   }
 
+  function _snap2(val) {
+    return Math.round(val * 100) / 100;
+  }
+
+  function _pickEnum(val, list, fallback) {
+    const s = String(val == null ? "" : val).trim().toLowerCase();
+    return list.includes(s) ? s : fallback;
+  }
+
+  function _numOr(val, fallback) {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function _normalizeUiItems(rawItems, type) {
+    const list = Array.isArray(rawItems) ? rawItems : [];
+    const res = [];
+    for (const item of list) {
+      const s = cleanStageName(item).replaceAll("|", "/").replaceAll(",", "/").replaceAll("]", "");
+      if (s !== "") {
+        res.push(s);
+      }
+    }
+    if (type === "toolbar" && res.length === 0) {
+      return ["1", "2", "3", "4"];
+    }
+    return res;
+  }
+
+  /**
+   * Normalize a Blender-style binary split area tree for a [ui] node.
+   */
+  function normalizeUiAreaTree(node, counter) {
+    const ctr = counter || [1];
+    if (!node || typeof node !== "object") {
+      return null;
+    }
+    if (node.kind === "split") {
+      const id =
+        typeof node.id === "string" && node.id.trim() !== ""
+          ? node.id.trim()
+          : "area_" + ctr[0]++;
+      const dir = String(node.dir || "h").toLowerCase() === "v" ? "v" : "h";
+      const ratio = Math.min(0.95, Math.max(0.05, _numOr(node.ratio, 0.5)));
+      const sizeMode =
+        node.size_mode === "fixed_a" || node.size_mode === "fixed_b"
+          ? node.size_mode
+          : "ratio";
+      const fixedPx = Math.max(40, Math.round(_numOr(node.fixed_px, 240)));
+      const a = normalizeUiAreaTree(node.a, ctr) || {
+        kind: "leaf",
+        id: "area_" + ctr[0]++,
+        name: "Area_" + ctr[0],
+        role: "custom",
+        color: "slate",
+        desc: "",
+      };
+      const b = normalizeUiAreaTree(node.b, ctr) || {
+        kind: "leaf",
+        id: "area_" + ctr[0]++,
+        name: "Area_" + ctr[0],
+        role: "custom",
+        color: "blue",
+        desc: "",
+      };
+      return {
+        kind: "split",
+        id: id,
+        dir: dir,
+        ratio: Math.round(ratio * 1000) / 1000,
+        size_mode: sizeMode,
+        fixed_px: fixedPx,
+        a: a,
+        b: b,
+      };
+    }
+    const id =
+      typeof node.id === "string" && node.id.trim() !== ""
+        ? node.id.trim()
+        : "area_" + ctr[0]++;
+    const nm = cleanStageName(node.name).replaceAll("|", "/").replaceAll('"', "'");
+    return {
+      kind: "leaf",
+      id: id,
+      name: nm !== "" ? nm : "Area_" + ctr[0],
+      role: _pickEnum(node.role, UI_AREA_ROLES, "custom"),
+      color: _pickEnum(node.color, UI_ELEMENT_COLORS, "slate"),
+      desc: cleanDesc(node.desc).replaceAll("|", "/"),
+    };
+  }
+
+  /**
+   * Normalize a single UI element definition inside a [ui] node.
+   */
+  function normalizeUiElement(el, idx) {
+    const src = el && typeof el === "object" ? el : {};
+    const type = _pickEnum(src.type, UI_ELEMENT_TYPES, "panel");
+    const anchor = _pickEnum(src.anchor, UI_ANCHORS, "tl");
+    const pivot = _pickEnum(src.pivot, UI_ANCHORS, anchor);
+    const name = cleanStageName(src.name).replaceAll("|", "/");
+    const area = cleanStageName(src.area).replaceAll("|", "/").replaceAll('"', "'");
+    const fallbackUnitPos = src.pos_unit === "%" ? "%" : "px";
+    const fallbackUnitSize = src.size_unit === "%" ? "%" : "px";
+    const xUnit = src.x_unit === "%" || (src.x_unit == null && fallbackUnitPos === "%") ? "%" : "px";
+    const yUnit = src.y_unit === "%" || (src.y_unit == null && fallbackUnitPos === "%") ? "%" : "px";
+    const wUnit = src.w_unit === "%" || (src.w_unit == null && fallbackUnitSize === "%") ? "%" : "px";
+    const hUnit = src.h_unit === "%" || (src.h_unit == null && fallbackUnitSize === "%") ? "%" : "px";
+    const btnSize = Math.min(160, Math.max(16, Math.round(_numOr(src.btn_size, 40))));
+    const btnGap = Math.min(64, Math.max(0, Math.round(_numOr(src.btn_gap, 6))));
+    const btnDir = String(src.btn_dir || "v").toLowerCase() === "h" ? "h" : "v";
+    return {
+      id: typeof src.id === "string" && src.id.trim() !== "" ? src.id.trim() : "el_" + (idx + 1),
+      name: name !== "" ? name : "Element_" + (idx + 1),
+      type: type,
+      area: area,
+      anchor: anchor,
+      pivot: pivot,
+      x: _snap2(_numOr(src.x, 0)),
+      y: _snap2(_numOr(src.y, 0)),
+      x_unit: xUnit,
+      y_unit: yUnit,
+      w: _snap2(Math.max(1, _numOr(src.w, 200))),
+      h: _snap2(Math.max(1, _numOr(src.h, 100))),
+      w_unit: wUnit,
+      h_unit: hUnit,
+      scale_mode: _pickEnum(src.scale_mode, UI_SCALE_MODES, "scale"),
+      color: _pickEnum(src.color, UI_ELEMENT_COLORS, "blue"),
+      btn_size: btnSize,
+      btn_gap: btnGap,
+      btn_dir: btnDir,
+      items: _normalizeUiItems(src.items, type),
+      desc: cleanDesc(src.desc).replaceAll("|", "/"),
+    };
+  }
+
+  /**
+   * Normalize a [ui] node's screen specification (base_res + areas + elements).
+   */
+  function normalizeUiScreen(node) {
+    if (!node || typeof node !== "object") {
+      return node;
+    }
+    const raw = node.ui_screen && typeof node.ui_screen === "object" ? node.ui_screen : {};
+    const rawRes = raw.base_res && typeof raw.base_res === "object" ? raw.base_res : {};
+    const bw = Math.max(320, Math.round(Number(rawRes.w) || 1280));
+    const bh = Math.max(180, Math.round(Number(rawRes.h) || 720));
+    const areas = raw.areas ? normalizeUiAreaTree(raw.areas, [1]) : null;
+    const rawEls = Array.isArray(raw.elements) ? raw.elements : [];
+    const elements = [];
+    for (let i = 0; i < rawEls.length; i++) {
+      elements.push(normalizeUiElement(rawEls[i], i));
+    }
+    node.ui_screen = {
+      base_res: { w: bw, h: bh },
+      areas: areas,
+      elements: elements,
+    };
+    return node;
+  }
+
   /**
    * Sanitize a slash-separated path (used for migrating legacy nested group paths).
    */
@@ -186,6 +364,9 @@
         w: Math.max(360, Math.min(960, cnt * 170 + 44)),
         h: 200,
       };
+    }
+    if (n && n.is_ui) {
+      return { w: 300, h: 250 };
     }
     return { w: 280, h: 130 };
   }
@@ -291,6 +472,31 @@
     }
   }
 
+  function _emitAreaTree(out, node, depth) {
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    const pad = " ".repeat(depth * 2);
+    if (node.kind === "split") {
+      const pct = _snap2((Number(node.ratio) || 0.5) * 100);
+      let line = pad + "- split " + (node.dir === "v" ? "v" : "h") + " " + pct + "%";
+      if (node.size_mode === "fixed_a") {
+        line += " fixed_a=" + Math.round(node.fixed_px || 240) + "px";
+      } else if (node.size_mode === "fixed_b") {
+        line += " fixed_b=" + Math.round(node.fixed_px || 240) + "px";
+      }
+      out.push(line);
+      _emitAreaTree(out, node.a, depth + 1);
+      _emitAreaTree(out, node.b, depth + 1);
+    } else {
+      let line = pad + "- " + node.name + " [" + node.role + "] color=" + node.color;
+      if (node.desc !== "") {
+        line += " | " + node.desc.replaceAll("|", "/");
+      }
+      out.push(line);
+    }
+  }
+
   /**
    * Serialize only the AI-facing structure (above the cut line).
    */
@@ -306,7 +512,10 @@
       if (n.is_chain) {
         normalizeChain(n);
       }
-      const tag = n.is_chain ? " [chain]" : "";
+      if (n.is_ui) {
+        normalizeUiScreen(n);
+      }
+      const tag = n.is_chain ? " [chain]" : n.is_ui ? " [ui]" : "";
       out.push("## " + n.name + tag);
       if (n.desc !== "") {
         out.push("desc: " + n.desc);
@@ -348,6 +557,72 @@
             }
           }
         }
+      } else if (n.is_ui && n.ui_screen) {
+        const sc = n.ui_screen;
+        const br = sc.base_res;
+        const ratioTag = Math.abs(br.w / br.h - 16 / 9) < 0.01 ? " (16:9)" : "";
+        out.push("screen: " + br.w + "x" + br.h + ratioTag);
+        if (sc.areas) {
+          out.push("areas:");
+          _emitAreaTree(out, sc.areas, 1);
+        }
+        if (sc.elements.length > 0) {
+          out.push("elements:");
+          for (const el of sc.elements) {
+            const areaPart =
+              el.area && el.area !== ""
+                ? /\s/.test(el.area)
+                  ? ' area="' + el.area.replaceAll('"', "'") + '"'
+                  : " area=" + el.area
+                : "";
+            const toolbarPart =
+              el.type === "toolbar"
+                ? " btn=" +
+                  el.btn_size +
+                  "px gap=" +
+                  el.btn_gap +
+                  "px dir=" +
+                  el.btn_dir +
+                  " items=[" +
+                  el.items.join(",") +
+                  "]"
+                : "";
+            let line =
+              "  - " +
+              el.name +
+              " [" +
+              el.type +
+              "]" +
+              areaPart +
+              " anchor=" +
+              el.anchor +
+              " pivot=" +
+              el.pivot +
+              " pos=(" +
+              _snap2(el.x) +
+              el.x_unit +
+              ", " +
+              _snap2(el.y) +
+              el.y_unit +
+              ")" +
+              " size=(" +
+              _snap2(el.w) +
+              el.w_unit +
+              ", " +
+              _snap2(el.h) +
+              el.h_unit +
+              ")" +
+              " scale=" +
+              el.scale_mode +
+              " color=" +
+              el.color +
+              toolbarPart;
+            if (el.desc !== "") {
+              line += " | " + el.desc.replaceAll("|", "/");
+            }
+            out.push(line);
+          }
+        }
       }
       out.push("");
     }
@@ -371,10 +646,6 @@
     out.push("# connections");
     _connLines(out, edges, byId);
     return out.join("\n");
-  }
-
-  function _snap2(val) {
-    return Math.round(val * 100) / 100;
   }
 
   /**
@@ -422,6 +693,106 @@
 
   function _clamp(val, min, max) {
     return Math.min(max, Math.max(min, val));
+  }
+
+  function _parseUiAreaLine(rawBody, areaCounter) {
+    const splitM = /^split\s+(h|v)\s+(\d+(?:\.\d+)?)%(?:\s+(.*))?$/i.exec(rawBody.trim());
+    if (splitM) {
+      const dir = splitM[1].toLowerCase() === "v" ? "v" : "h";
+      const ratio = _clamp((Number(splitM[2]) || 50) / 100, 0.05, 0.95);
+      const tail = splitM[3] || "";
+      const fixM = /(fixed_a|fixed_b)\s*=\s*(\d+(?:\.\d+)?)(?:px)?/i.exec(tail);
+      const id = "area_" + areaCounter[0]++;
+      return {
+        kind: "split",
+        id: id,
+        dir: dir,
+        ratio: Math.round(ratio * 1000) / 1000,
+        size_mode: fixM ? fixM[1].toLowerCase() : "ratio",
+        fixed_px: fixM ? Math.max(40, Math.round(Number(fixM[2]) || 240)) : 240,
+        a: null,
+        b: null,
+      };
+    }
+
+    const pipeIdx = rawBody.indexOf("|");
+    const head = (pipeIdx >= 0 ? rawBody.slice(0, pipeIdx) : rawBody).trim();
+    const desc = pipeIdx >= 0 ? cleanDesc(rawBody.slice(pipeIdx + 1)).replaceAll("|", "/") : "";
+    const colorM = /(?:^|\s)color=([a-z_-]+)/i.exec(head);
+    const attrMatch = /(?:^|\s)color\s*=/.exec(head);
+    const prefix = attrMatch ? head.slice(0, attrMatch.index).trim() : head;
+    const roleMatch = /^(.*?)\s*\[([a-z0-9_-]+)\]\s*$/i.exec(prefix);
+    const name = roleMatch ? roleMatch[1].trim() : prefix.trim();
+    const role = roleMatch ? roleMatch[2].toLowerCase() : "custom";
+    const id = "area_" + areaCounter[0]++;
+    return {
+      kind: "leaf",
+      id: id,
+      name: name !== "" ? name : "Area_" + areaCounter[0],
+      role: _pickEnum(role, UI_AREA_ROLES, "custom"),
+      color: _pickEnum(colorM ? colorM[1] : "slate", UI_ELEMENT_COLORS, "slate"),
+      desc: desc,
+    };
+  }
+
+  function _parseUiElementLine(rawBody, idx) {
+    const pipeIdx = rawBody.indexOf("|");
+    const head = (pipeIdx >= 0 ? rawBody.slice(0, pipeIdx) : rawBody).trim();
+    const desc = pipeIdx >= 0 ? cleanDesc(rawBody.slice(pipeIdx + 1)).replaceAll("|", "/") : "";
+
+    const attrMatch = /(?:^|\s)(?:area|anchor|pivot|pos|size|scale|color|btn|gap|dir|items)\s*=/.exec(head);
+    const prefix = attrMatch ? head.slice(0, attrMatch.index).trim() : head;
+    const typeMatch = /^(.*?)\s*\[([a-z0-9_-]+)\]\s*$/i.exec(prefix);
+    const name = typeMatch ? typeMatch[1].trim() : prefix.trim();
+    const type = typeMatch ? typeMatch[2].toLowerCase() : "panel";
+
+    const areaM = /(?:^|\s)area=(?:"([^"]*)"|([^\s|]+))/i.exec(head);
+    const anchorM = /(?:^|\s)anchor=([a-z]+)/i.exec(head);
+    const pivotM = /(?:^|\s)pivot=([a-z]+)/i.exec(head);
+    const posM = /(?:^|\s)pos=\(\s*([-+]?\d+(?:\.\d+)?)\s*(px|%)?\s*,\s*([-+]?\d+(?:\.\d+)?)\s*(px|%)?\s*\)/i.exec(head);
+    const sizeM = /(?:^|\s)size=\(\s*([-+]?\d+(?:\.\d+)?)\s*(px|%)?\s*,\s*([-+]?\d+(?:\.\d+)?)\s*(px|%)?\s*\)/i.exec(head);
+    const scaleM = /(?:^|\s)scale=([a-z_-]+)/i.exec(head);
+    const colorM = /(?:^|\s)color=([a-z_-]+)/i.exec(head);
+    const btnM = /(?:^|\s)btn=(\d+(?:\.\d+)?)(?:px)?/i.exec(head);
+    const gapM = /(?:^|\s)gap=(\d+(?:\.\d+)?)(?:px)?/i.exec(head);
+    const dirM = /(?:^|\s)dir=(h|v)/i.exec(head);
+    const itemsM = /(?:^|\s)items=\[([^\]]*)\]/i.exec(head);
+
+    const anchor = anchorM ? anchorM[1] : "tl";
+    const pivot = pivotM ? pivotM[1] : anchor;
+    const parsedItems = itemsM
+      ? itemsM[1]
+          .split(",")
+          .map((x) => x.trim())
+          .filter((x) => x !== "")
+      : [];
+
+    return normalizeUiElement(
+      {
+        id: "el_" + (idx + 1),
+        name: name,
+        type: type,
+        area: areaM ? (areaM[1] != null ? areaM[1] : areaM[2]) : "",
+        anchor: anchor,
+        pivot: pivot,
+        x: posM ? Number(posM[1]) : 0,
+        y: posM ? Number(posM[3]) : 0,
+        x_unit: posM && posM[2] === "%" ? "%" : "px",
+        y_unit: posM && posM[4] === "%" ? "%" : "px",
+        w: sizeM ? Number(sizeM[1]) : 200,
+        h: sizeM ? Number(sizeM[3]) : 100,
+        w_unit: sizeM && sizeM[2] === "%" ? "%" : "px",
+        h_unit: sizeM && sizeM[4] === "%" ? "%" : "px",
+        scale_mode: scaleM ? scaleM[1] : "scale",
+        color: colorM ? colorM[1] : "blue",
+        btn_size: btnM ? Number(btnM[1]) : 40,
+        btn_gap: gapM ? Number(gapM[1]) : 6,
+        btn_dir: dirM ? dirM[1].toLowerCase() : "v",
+        items: parsedItems,
+        desc: desc,
+      },
+      idx
+    );
   }
 
   /**
@@ -488,6 +859,8 @@
     let formatFenceLen = 0;
     let formatBuf = [];
     let stageCtx = null;
+    let areaStack = [];
+    const areaCounter = [1];
 
     function _getOrMakeGroup(rawName) {
       const nm = clean(rawName);
@@ -673,12 +1046,16 @@
         let title = line.slice(hc + 1).trim();
         let isGroup = false;
         let isChain = false;
+        let isUi = false;
         if (title.endsWith("[group]")) {
           isGroup = true;
           title = title.slice(0, title.length - 7).trim();
         } else if (title.endsWith("[chain]")) {
           isChain = true;
           title = title.slice(0, title.length - 7).trim();
+        } else if (title.endsWith("[ui]")) {
+          isUi = true;
+          title = title.slice(0, title.length - 4).trim();
         }
 
         if (mode === "groups") {
@@ -713,6 +1090,9 @@
             if (isChain) {
               cur.is_chain = true;
             }
+            if (isUi) {
+              cur.is_ui = true;
+            }
             _addGroupMember(grp, cur.name);
           }
           curGroup = null;
@@ -720,8 +1100,13 @@
           mode = "nodes";
           curGroup = null;
           cur = _getOrMakeNode(path, null);
-          if (cur && isChain) {
-            cur.is_chain = true;
+          if (cur) {
+            if (isChain) {
+              cur.is_chain = true;
+            }
+            if (isUi) {
+              cur.is_ui = true;
+            }
           }
         }
       } else if (allowHeading && hc === 1 && line.slice(1, 2) === " ") {
@@ -785,7 +1170,7 @@
         }
       } else if (mode === "nodes" && cur !== null) {
         if (section === "stages") {
-          if (indent === 0 && /^(desc|in|out|format|stages)\s*:/i.test(line)) {
+          if (indent === 0 && /^(desc|in|out|format|stages|screen|areas|elements)\s*:/i.test(line)) {
             section = "";
             stageCtx = null;
           } else {
@@ -875,6 +1260,75 @@
           if (pname !== "") {
             _addPort(section === "in" ? cur.ins : cur.outs, pname, pdesc, uidCounter);
           }
+        } else if (line.startsWith("- ") && section === "areas") {
+          cur.is_ui = true;
+          if (!cur.ui_screen) {
+            cur.ui_screen = makeDefaultUiScreen();
+          }
+          const body = line.slice(2).trim();
+          if (body !== "") {
+            const parsedArea = _parseUiAreaLine(body, areaCounter);
+            while (areaStack.length > 0 && areaStack[areaStack.length - 1].indent >= indent) {
+              areaStack.pop();
+            }
+            if (areaStack.length === 0) {
+              if (!cur.ui_screen.areas) {
+                cur.ui_screen.areas = parsedArea;
+              }
+            } else {
+              const parent = areaStack[areaStack.length - 1].node;
+              if (parent && parent.kind === "split") {
+                if (!parent.a) {
+                  parent.a = parsedArea;
+                } else if (!parent.b) {
+                  parent.b = parsedArea;
+                }
+              }
+            }
+            if (parsedArea.kind === "split") {
+              areaStack.push({ indent: indent, node: parsedArea });
+            }
+          }
+        } else if (line.startsWith("- ") && section === "elements") {
+          cur.is_ui = true;
+          if (!cur.ui_screen) {
+            cur.ui_screen = makeDefaultUiScreen();
+          }
+          const body = line.slice(2).trim();
+          if (body !== "") {
+            cur.ui_screen.elements.push(_parseUiElementLine(body, cur.ui_screen.elements.length));
+          }
+        } else if (line.startsWith("screen:")) {
+          cur.is_ui = true;
+          section = "";
+          stageCtx = null;
+          areaStack = [];
+          if (!cur.ui_screen) {
+            cur.ui_screen = makeDefaultUiScreen();
+          }
+          const rm = /(\d+)\s*[xX×]\s*(\d+)/.exec(line.slice(7));
+          if (rm) {
+            cur.ui_screen.base_res = {
+              w: Math.max(320, Math.round(Number(rm[1]) || 1280)),
+              h: Math.max(180, Math.round(Number(rm[2]) || 720)),
+            };
+          }
+        } else if (line.startsWith("areas:")) {
+          cur.is_ui = true;
+          section = "areas";
+          stageCtx = null;
+          areaStack = [];
+          if (!cur.ui_screen) {
+            cur.ui_screen = makeDefaultUiScreen();
+          }
+        } else if (line.startsWith("elements:")) {
+          cur.is_ui = true;
+          section = "elements";
+          stageCtx = null;
+          areaStack = [];
+          if (!cur.ui_screen) {
+            cur.ui_screen = makeDefaultUiScreen();
+          }
         } else if (line.startsWith("format:")) {
           cur.is_chain = true;
           stageCtx = null;
@@ -907,11 +1361,14 @@
     }
     flushFormat();
 
-    // Normalize chain nodes and re-index node IDs cleanly after any legacy promotions
+    // Normalize chain/ui nodes and re-index node IDs cleanly after any legacy promotions
     for (let i = 0; i < nodes.length; i++) {
       nodes[i].id = i + 1;
       if (nodes[i].is_chain) {
         normalizeChain(nodes[i]);
+      }
+      if (nodes[i].is_ui) {
+        normalizeUiScreen(nodes[i]);
       }
     }
 
@@ -1242,7 +1699,16 @@
     HEADER: HEADER,
     LEGEND: LEGEND,
     GROUP_COLORS: GROUP_COLORS,
+    UI_ANCHORS: UI_ANCHORS,
+    UI_ELEMENT_TYPES: UI_ELEMENT_TYPES,
+    UI_SCALE_MODES: UI_SCALE_MODES,
+    UI_ELEMENT_COLORS: UI_ELEMENT_COLORS,
+    UI_AREA_ROLES: UI_AREA_ROLES,
     normalizeGroupColor: normalizeGroupColor,
+    makeDefaultUiScreen: makeDefaultUiScreen,
+    normalizeUiAreaTree: normalizeUiAreaTree,
+    normalizeUiElement: normalizeUiElement,
+    normalizeUiScreen: normalizeUiScreen,
     makeNode: makeNode,
     makeGroup: makeGroup,
     estimateNodeSize: estimateNodeSize,
