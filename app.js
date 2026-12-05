@@ -2603,31 +2603,38 @@
   }
 
   function extractQuickStatsFromText(text) {
-    const parsed = ArchFormat.parse(text);
-    let chains = 0;
-    let uis = 0;
-    const previewNames = [];
-    for (const n of parsed.nodes) {
-      if (n.is_chain) {
-        chains += 1;
+    try {
+      const parsed = ArchFormat.parse(text);
+      let chains = 0;
+      let uis = 0;
+      const previewNames = [];
+      for (const n of parsed.nodes) {
+        if (n.is_chain) {
+          chains += 1;
+        }
+        if (n.is_ui) {
+          uis += 1;
+        }
+        if (previewNames.length < 4 && n.name) {
+          previewNames.push(n.name);
+        }
       }
-      if (n.is_ui) {
-        uis += 1;
-      }
-      if (previewNames.length < 4 && n.name) {
-        previewNames.push(n.name);
-      }
+      return {
+        stats: {
+          nodes: parsed.nodes.length,
+          groups: parsed.groups.length,
+          chains: chains,
+          uis: uis,
+          edges: parsed.edges.length,
+        },
+        previewNames: previewNames,
+      };
+    } catch (_err) {
+      return {
+        stats: { nodes: 0, groups: 0, chains: 0, uis: 0, edges: 0 },
+        previewNames: [],
+      };
     }
-    return {
-      stats: {
-        nodes: parsed.nodes.length,
-        groups: parsed.groups.length,
-        chains: chains,
-        uis: uis,
-        edges: parsed.edges.length,
-      },
-      previewNames: previewNames,
-    };
   }
 
   function formatRelativeOrDate(ts) {
@@ -4834,8 +4841,20 @@
   });
 
   (function init() {
-    bindPinGate();
-    bindSaveModal();
-    handleRouteFromLocation({ replace: true });
+    try {
+      bindPinGate();
+      bindSaveModal();
+      handleRouteFromLocation({ replace: true });
+    } catch (err) {
+      if (appView) {
+        appView.classList.add("hidden");
+      }
+      if (homeView) {
+        homeView.classList.remove("hidden");
+      }
+      const msg = err && err.message ? err.message : String(err || "알 수 없는 오류");
+      setHomeNotice(`초기화 중 오류가 발생했습니다: ${msg}`, true);
+      setHomeStatus("초기화 오류");
+    }
   })();
 })();
