@@ -1,26 +1,46 @@
 {
-  "version": 1,
-  "repo": {
-    "owner": "meshgamja",
-    "name": "ArchCanvas",
-    "branch": "main",
-    "dir": "boards"
-  },
-  "updatedAt": "2026-12-05T18:05:16Z",
-  "boards": [
-    {
-      "id": "sample-architecture",
-      "file": "sample-architecture.txt",
-      "title": "Archboard 공유 워크플로우 샘플",
-      "desc": "공유 홈페이지에서 누구나 열어볼 수 있는 예시 설계 보드입니다.",
-      "updatedAt": "2026-12-06",
-      "stats": {
-        "nodes": 5,
-        "groups": 2,
-        "chains": 1,
-        "uis": 1,
-        "edges": 5
-      }
-    }
-  ]
+    "version":  1,
+    "repo":  {
+                 "owner":  "meshgamja",
+                 "name":  "ArchCanvas",
+                 "branch":  "main",
+                 "dir":  "boards"
+             },
+    "updatedAt":  "2026-12-05T18:19:38Z",
+    "boards":  [
+                   {
+                       "id":  "architecture",
+                       "file":  "architecture.txt",
+                       "title":  "게임 \u0026 에디터 아키텍처",
+                       "desc":  "기믹·건물·맵·모델 제작 공정과 PC/VR 멀티플레이 코어 구조 설계 보드",
+                       "updatedAt":  "2026-12-06",
+                       "stats":  {
+                                     "nodes":  38,
+                                     "groups":  8,
+                                     "chains":  9,
+                                     "uis":  0,
+                                     "edges":  48
+                                 },
+                       "pin":  [
+                                   1,
+                                   2,
+                                   3,
+                                   4
+                               ]
+                   },
+                   {
+                       "id":  "sample-architecture",
+                       "file":  "sample-architecture.txt",
+                       "title":  "Archboard 공유 워크플로우 샘플",
+                       "desc":  "공유 홈페이지에서 누구나 열어볼 수 있는 예시 설계 보드입니다.",
+                       "updatedAt":  "2026-12-06",
+                       "stats":  {
+                                     "nodes":  5,
+                                     "groups":  2,
+                                     "chains":  1,
+                                     "uis":  1,
+                                     "edges":  5
+                                 }
+                   }
+               ]
 }
