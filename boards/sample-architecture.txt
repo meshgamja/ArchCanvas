@@ -1,0 +1,88 @@
+# Archboard v1
+> 노드 = 클래스. [chain] = 순차 공정 연쇄노드(stages = 단계별 사용 UI·조작·설명, 인접 단계 간 -> 올린다 / <- 내린다 전환). [ui] = 16:9 모의 화면 노드(screen = 기준 해상도, areas = 화면 분할 영역 트리, elements = anchor/pivot/pos/size/scale_mode 기반 UI 요소 및 정사각 toolbar 배치). [group] = 노드 뒤에 깔리는 시각적 소속 구역(포트 없음, members = 구역 안의 소속 노드). in = 받는 소통, out = 내보내는 소통. 연결은 보내는노드.출력 -> 받는노드.입력 으로 표현한다.
+
+## BoardCatalog
+desc: boards/index.json과 저장소 목록을 읽어 공유 홈 카드를 구성
+in:
+  - refresh_req: 목록 새로고침 요청
+out:
+  - board_selected: 선택된 공유 보드 ID
+
+## HomeDashboardScreen [ui]
+desc: 깃허브 링크 접속 시 가장 먼저 열리는 공유 파일 목록 홈페이지
+out:
+  - open_board: 카드 클릭 시 보드 열기
+screen: 1280x720 (16:9)
+areas:
+  - split v 12% fixed_a=72px
+    - HeaderBar [toolbar] color=blue | 상단 브랜드·새 보드·새로고침 액션
+    - BoardGallery [viewport] color=slate | 공유 파일 카드 목록 및 로컬 작업 영역
+elements:
+  - SearchBar [input] area=HeaderBar anchor=mr pivot=mr pos=(-180px, 0px) size=(260px, 38px) scale=fixed color=slate | 파일 이름·설명 검색
+  - NewBoardBtn [button] area=HeaderBar anchor=mr pivot=mr pos=(-20px, 0px) size=(136px, 38px) scale=fixed color=blue | 새 로컬 보드 만들기
+  - QuickTools [toolbar] area=BoardGallery anchor=tl pivot=tl pos=(24px, 24px) size=(48px, 156px) scale=fixed color=emerald btn=40px gap=8px dir=v items=[전체,최근,수정됨] | 목록 필터 빠른 툴바
+  - SharedCardGrid [list] area=BoardGallery anchor=tl pivot=tl pos=(96px, 24px) size=(88%, 86%) scale=stretch color=blue | 공유 보드 카드 목록 및 링크 복사 버튼
+
+## CanvasWorkspace
+desc: 공유 보드를 열람·편집하고 .txt 내보내기 및 링크 복사를 처리
+in:
+  - load_board: 열람할 보드 데이터
+  - restore_draft: 로컬 수정본 복구
+out:
+  - draft_changed: 로컬 임시 저장 데이터
+  - export_txt: 내보낼 Archboard v1 텍스트
+
+## LocalDraftStore
+desc: 브라우저 localStorage에 보드별 임시 수정본과 로컬 작업본을 분리 보관
+in:
+  - save_draft: 보드별 수정본 저장
+out:
+  - saved_draft: 복원 가능한 로컬 수정본
+
+## ShareWorkflow [chain]
+desc: 누구나 수정본을 저장해 GitHub 저장소에 공유하는 협업 흐름
+in:
+  - txt_file: 내보낸 .txt 파일
+out:
+  - synced_repo: 모두에게 반영된 최신 보드
+stages:
+  [0] 보드 열람 및 수정
+    ui: Archboard 캔버스 (?board=<id>)
+    ops: 노드·연결·UI 화면을 편집하면 브라우저 보드별 임시 저장소에 자동 기록됨
+    desc: 공유 링크로 누구나 동일한 최신 보드를 열고 즉시 탐색·실험할 수 있는 단계
+  -> 올린다 (0 -> 1): 더보기 메뉴에서 저장 (.txt) 또는 다른 이름으로 저장 클릭
+  <- 내린다 (1 -> 0): 저장 전 추가 수정이 필요하면 캔버스 편집 계속
+  [1] .txt 파일 저장
+    ui: 상단 ⋯ 더보기 메뉴 > 저장 (.txt)
+    ops: Archboard v1 포맷(구조 텍스트 + 절취선 아래 레이아웃 JSON)을 파일로 다운로드
+    desc: 현재 보드의 노드·그룹·연결·배치를 손실 없이 .txt 한 파일로 내보내는 단계
+  -> 올린다 (1 -> 2): GitHub 저장소 boards/ 폴더에 업로드하거나 git push 실행
+  <- 내린다 (2 -> 1): 파일명이나 내용을 다시 확인해 .txt 재저장
+  [2] GitHub boards/ 업로드
+    ui: GitHub 웹 업로드 또는 git push + index.json 갱신
+    ops: GitHub Actions(또는 update-boards-index 스크립트)가 boards/index.json 목록을 자동 갱신
+    desc: 저장소에 반영되면 링크에 접속한 모든 팀원이 동일한 최신 파일을 홈페이지에서 바로 열람
+
+# groups
+## SharedPortal [group]
+desc: 공유 홈페이지 진입 및 목록 탐색 계층
+members:
+  - BoardCatalog
+  - HomeDashboardScreen
+
+## EditingCore [group]
+desc: 캔버스 편집·로컬 임시저장·GitHub 배포 흐름
+members:
+  - CanvasWorkspace
+  - LocalDraftStore
+  - ShareWorkflow
+
+# connections
+HomeDashboardScreen.open_board -> BoardCatalog.refresh_req
+BoardCatalog.board_selected -> CanvasWorkspace.load_board
+CanvasWorkspace.draft_changed -> LocalDraftStore.save_draft
+LocalDraftStore.saved_draft -> CanvasWorkspace.restore_draft
+CanvasWorkspace.export_txt -> ShareWorkflow.txt_file
+
+----- ✂ 절취선 · 이 아래는 GUI 전용 (AI에게 보여주지 마세요) -----
+{"nodes":{"BoardCatalog":[76,110],"HomeDashboardScreen":[380,100],"CanvasWorkspace":[810,110],"LocalDraftStore":[1150,110],"ShareWorkflow":[810,330]},"groups":{"SharedPortal":{"pos":[40,40],"size":[680,470],"color":"blue"},"EditingCore":{"pos":[770,40],"size":[740,470],"color":"teal"}},"views":{"":{"scroll":[-20,-20],"zoom":0.85}}}

@@ -14,11 +14,102 @@
   <script defer src="app.js"></script>
 </head>
 <body>
-  <div id="app">
+  <!-- 공유 파일 열람 시 4자리 정수 비밀번호 입력 모달 -->
+  <div id="pin-gate" class="pin-gate hidden" role="dialog" aria-modal="true" aria-labelledby="pin-gate-title">
+    <form id="pin-form" class="pin-card" autocomplete="off" novalidate>
+      <div class="pin-card-head">
+        <span class="pin-lock-icon" aria-hidden="true">🔒</span>
+        <h2 id="pin-gate-title" class="pin-title">공유 파일 잠금</h2>
+        <p id="pin-gate-subtitle" class="pin-subtitle">이 공유 파일을 열려면 비밀번호 4자리를 입력하세요.</p>
+      </div>
+      <div id="pin-inputs" class="pin-inputs" role="group" aria-label="비밀번호 숫자 4자리">
+        <input id="pin-digit-0" class="pin-digit" type="password" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="비밀번호 1번째 숫자" />
+        <input id="pin-digit-1" class="pin-digit" type="password" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="비밀번호 2번째 숫자" />
+        <input id="pin-digit-2" class="pin-digit" type="password" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="비밀번호 3번째 숫자" />
+        <input id="pin-digit-3" class="pin-digit" type="password" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="비밀번호 4번째 숫자" />
+      </div>
+      <p id="pin-error" class="pin-error hidden" role="alert"></p>
+      <label class="pin-remember-row">
+        <input id="pin-remember" type="checkbox" checked />
+        <span>이 브라우저에서 이 파일 잠금 해제 유지</span>
+      </label>
+      <div class="pin-actions">
+        <button id="btn-pin-cancel" class="tb-btn" type="button">취소</button>
+        <button id="btn-pin-submit" class="tb-btn tb-primary pin-submit-btn" type="submit">열기</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- 공유 파일 목록 홈페이지 대시보드 -->
+  <div id="home-view" class="home-screen hidden" role="region" aria-label="Archboard 공유 홈">
+    <header class="home-header">
+      <div class="home-brand">
+        <div class="home-brand-title-row">
+          <span class="brand-logo home-logo">Archboard</span>
+          <span class="home-badge">공유 홈</span>
+        </div>
+        <p class="home-subtitle">GitHub 저장소(<code>boards/</code>)에 올라온 아키텍처 파일을 어디서든 열어보고 함께 작업하세요.</p>
+      </div>
+      <div class="home-header-actions">
+        <button id="btn-home-new" class="tb-btn tb-primary" type="button">＋ 새 보드</button>
+        <button id="btn-home-open-file" class="tb-btn" type="button">파일 열기 (.txt)</button>
+        <button id="btn-home-refresh" class="tb-btn" type="button">↻ 새로고침</button>
+        <a id="btn-home-github" class="tb-btn home-gh-link hidden" target="_blank" rel="noopener noreferrer">GitHub boards ↗</a>
+      </div>
+    </header>
+
+    <main id="home-content" class="home-content">
+      <div class="home-inner">
+        <div id="home-notice" class="home-notice hidden" role="status"></div>
+
+        <section class="home-section" aria-labelledby="home-shared-heading">
+          <div class="home-section-head">
+            <div class="home-section-title-wrap">
+              <h2 id="home-shared-heading" class="home-section-title">공유 파일</h2>
+              <span id="home-shared-count" class="home-count-pill">0개</span>
+            </div>
+            <input id="home-search" class="text-input home-search-input" type="search" autocomplete="off" placeholder="파일명, 제목, 설명 검색..." aria-label="공유 파일 검색" />
+          </div>
+          <div id="home-shared-grid" class="home-card-grid"></div>
+        </section>
+
+        <section id="home-local-section" class="home-section" aria-labelledby="home-local-heading">
+          <div class="home-section-head">
+            <div class="home-section-title-wrap">
+              <h2 id="home-local-heading" class="home-section-title">내 브라우저 작업</h2>
+            </div>
+          </div>
+          <div id="home-local-grid" class="home-card-grid"></div>
+        </section>
+
+        <details class="home-guide">
+          <summary>공유 파일 추가 및 수정본 반영 방법</summary>
+          <ol class="home-guide-list">
+            <li>보드를 열어 수정한 뒤 우측 상단 <strong>⋯ 더보기 → 저장 / 비밀번호 설정 (.txt)</strong>에서 파일 이름과 열람 비밀번호(선택)를 지정해 내려받습니다.</li>
+            <li>GitHub 저장소의 <code>boards/</code> 폴더에 해당 <code>.txt</code> 파일을 업로드(Add file → Upload files)하거나 <code>git push</code> 합니다.</li>
+            <li>저장소에 반영되면 GitHub Actions가 <code>boards/index.json</code>을 자동 갱신하며, 누구나 이 홈페이지에서 동일한 최신 파일을 열람할 수 있습니다.</li>
+            <li>특정 파일을 바로 공유하려면 카드의 <strong>링크 복사</strong> 버튼을 눌러 <code>?board=파일명</code> 링크를 전달하세요.</li>
+          </ol>
+        </details>
+      </div>
+    </main>
+
+    <footer id="home-status-bar" class="home-footer" role="status" aria-live="polite">
+      공유 보드 카드를 클릭하면 캔버스에서 바로 열람·편집할 수 있습니다.
+    </footer>
+  </div>
+
+  <div id="app" class="hidden">
     <header id="top-bar">
       <div id="brand-bar" aria-label="Archboard">
-        <span class="brand-logo">Archboard</span>
-        <span id="board-stats" class="brand-stats"></span>
+        <button id="btn-home" class="tb-btn tb-home-btn" type="button" title="공유 파일 목록으로 돌아가기">← 홈</button>
+        <div class="brand-info">
+          <div class="brand-title-row">
+            <span id="board-title" class="brand-logo">Archboard</span>
+            <span id="board-source-badge" class="board-source-badge hidden"></span>
+          </div>
+          <span id="board-stats" class="brand-stats"></span>
+        </div>
       </div>
       <div id="toolbar-actions">
         <button id="btn-add-node" class="tb-btn tb-primary" type="button">＋노드</button>
@@ -30,12 +121,16 @@
         <div class="menu-wrap">
           <button id="btn-more" class="tb-btn tb-icon" type="button" aria-haspopup="true" aria-expanded="false" title="더보기">⋯</button>
           <div id="more-menu" class="dropdown-menu hidden" role="menu">
+            <button id="btn-copy-link" class="menu-item" type="button" role="menuitem">공유 링크 복사</button>
+            <button id="btn-reload-remote" class="menu-item hidden" type="button" role="menuitem">공유 원본 다시 불러오기</button>
+            <button id="btn-lock-board" class="menu-item hidden" type="button" role="menuitem">이 파일 다시 잠그기</button>
+            <div class="menu-sep"></div>
             <button id="btn-copy-full" class="menu-item" type="button" role="menuitem">전체 복사 (레이아웃 포함)</button>
             <div class="menu-sep"></div>
             <button id="btn-undo" class="menu-item" type="button" role="menuitem">실행 취소 (Ctrl+Z)</button>
             <button id="btn-redo" class="menu-item" type="button" role="menuitem">다시 실행 (Ctrl+Y)</button>
             <div class="menu-sep"></div>
-            <button id="btn-save" class="menu-item" type="button" role="menuitem">저장 (.txt)</button>
+            <button id="btn-save" class="menu-item" type="button" role="menuitem">저장 / 비밀번호 설정 (.txt)</button>
             <button id="btn-load" class="menu-item" type="button" role="menuitem">불러오기 (.txt)</button>
             <button id="btn-fit" class="menu-item" type="button" role="menuitem">화면 맞춤</button>
             <div class="menu-sep"></div>
@@ -43,8 +138,12 @@
           </div>
         </div>
       </div>
-      <input id="file-input" type="file" accept=".txt,text/plain" hidden />
     </header>
+
+    <div id="board-banner" class="board-banner hidden" role="status">
+      <span id="board-banner-text" class="board-banner-text"></span>
+      <div id="board-banner-actions" class="board-banner-actions"></div>
+    </div>
 
     <main id="graph-viewport">
       <div id="graph-world">
@@ -321,5 +420,47 @@
       </div>
     </div>
   </div>
+
+  <!-- 파일 저장 · 열람 비밀번호(정수 4개 배열) 설정 모달 -->
+  <div id="save-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="save-modal-title">
+    <form id="save-form" class="modal-card modal-card-sm" autocomplete="off" novalidate>
+      <div class="modal-header">
+        <h2 id="save-modal-title">파일 저장 · 공유 설정 (.txt)</h2>
+        <button id="btn-save-close" class="modal-close" type="button" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" for="save-filename">파일 이름</label>
+        <input id="save-filename" class="text-input" type="text" autocomplete="off" placeholder="예: my-architecture.txt" />
+
+        <div class="save-pin-box">
+          <label class="save-pin-toggle">
+            <input id="save-pin-enabled" type="checkbox" />
+            <span>열람 비밀번호 설정 (정수 4개 배열)</span>
+          </label>
+          <div id="save-pin-fields" class="save-pin-fields hidden">
+            <div class="save-pin-inputs" role="group" aria-label="등록할 비밀번호 정수 4개">
+              <input id="save-pin-0" class="save-pin-digit" type="text" inputmode="numeric" maxlength="1" autocomplete="off" placeholder="0" aria-label="비밀번호 1번째 숫자" />
+              <input id="save-pin-1" class="save-pin-digit" type="text" inputmode="numeric" maxlength="1" autocomplete="off" placeholder="0" aria-label="비밀번호 2번째 숫자" />
+              <input id="save-pin-2" class="save-pin-digit" type="text" inputmode="numeric" maxlength="1" autocomplete="off" placeholder="0" aria-label="비밀번호 3번째 숫자" />
+              <input id="save-pin-3" class="save-pin-digit" type="text" inputmode="numeric" maxlength="1" autocomplete="off" placeholder="0" aria-label="비밀번호 4번째 숫자" />
+            </div>
+            <div id="save-pin-preview" class="save-pin-preview"></div>
+            <p id="save-pin-error" class="pin-error hidden" role="alert"></p>
+          </div>
+        </div>
+
+        <p class="modal-hint">저장한 <code>.txt</code> 파일을 GitHub 저장소의 <code>boards/</code> 폴더에 올리면, 다른 사람이 해당 파일을 열 때 설정한 4자리 비밀번호를 입력해야 열람할 수 있습니다.</p>
+      </div>
+      <div class="modal-footer">
+        <div></div>
+        <div class="modal-footer-right">
+          <button id="btn-save-cancel" class="tb-btn" type="button">취소</button>
+          <button id="btn-save-confirm" class="tb-btn tb-primary" type="submit">저장 (.txt)</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <input id="file-input" type="file" accept=".txt,text/plain" hidden />
 </body>
 </html>

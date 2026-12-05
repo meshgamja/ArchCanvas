@@ -3,10 +3,34 @@
 
   const ArchFormat = window.ArchFormat;
   const STORAGE_KEY = "archboard_autosave_v1";
+  const DRAFT_PREFIX = "archboard_draft_v1:";
+  const BOARD_UNLOCK_PREFIX = "archboard_board_unlock_v1:";
+  const BOARDS_INDEX_URL = "./boards/index.json";
+  const BOARDS_DIR = "./boards/";
+  const DEFAULT_REPO = {
+    owner: "meshgamja",
+    name: "ArchCanvas",
+    branch: "main",
+    dir: "boards",
+  };
   const LONG_PRESS_MS = 600;
   const DEFAULT_STATUS = "배경 드래그: 이동 · 휠/두 손가락: 확대축소 · 노드/구역 더블클릭(길게 누르기): 열기";
 
   const state = {
+    viewMode: "home", // "home" | "board"
+    catalog: [],
+    repoInfo: { ...DEFAULT_REPO },
+    catalogLoaded: false,
+    catalogLoading: false,
+    catalogError: null,
+    searchQuery: "",
+    currentBoard: null,
+    currentFilename: "architecture.txt",
+    boardPin: null, // null | [int, int, int, int]
+    remoteRawText: null,
+    cleanSnapshot: null,
+    isDirtyFromRemote: false,
+    stashedConflictDraft: null,
     nodes: [],
     edges: [],
     groups: [],
@@ -26,6 +50,45 @@
   };
 
   // DOM 요소
+  const pinGate = document.getElementById("pin-gate");
+  const pinGateTitle = document.getElementById("pin-gate-title");
+  const pinGateSubtitle = document.getElementById("pin-gate-subtitle");
+  const pinForm = document.getElementById("pin-form");
+  const pinInputsWrap = document.getElementById("pin-inputs");
+  const pinDigitInputs = [0, 1, 2, 3].map((i) => document.getElementById("pin-digit-" + i));
+  const pinError = document.getElementById("pin-error");
+  const pinRemember = document.getElementById("pin-remember");
+  const btnPinCancel = document.getElementById("btn-pin-cancel");
+
+  const homeView = document.getElementById("home-view");
+  const appView = document.getElementById("app");
+  const homeNotice = document.getElementById("home-notice");
+  const homeSharedCount = document.getElementById("home-shared-count");
+  const homeSharedGrid = document.getElementById("home-shared-grid");
+  const homeLocalGrid = document.getElementById("home-local-grid");
+  const homeSearch = document.getElementById("home-search");
+  const homeStatusBar = document.getElementById("home-status-bar");
+  const btnHomeGithub = document.getElementById("btn-home-github");
+
+  const btnHome = document.getElementById("btn-home");
+  const boardTitleEl = document.getElementById("board-title");
+  const boardSourceBadge = document.getElementById("board-source-badge");
+  const boardBanner = document.getElementById("board-banner");
+  const boardBannerText = document.getElementById("board-banner-text");
+  const boardBannerActions = document.getElementById("board-banner-actions");
+  const btnCopyLink = document.getElementById("btn-copy-link");
+  const btnReloadRemote = document.getElementById("btn-reload-remote");
+  const btnLockBoard = document.getElementById("btn-lock-board");
+
+  const saveModal = document.getElementById("save-modal");
+  const saveForm = document.getElementById("save-form");
+  const saveFilenameInput = document.getElementById("save-filename");
+  const savePinEnabled = document.getElementById("save-pin-enabled");
+  const savePinFields = document.getElementById("save-pin-fields");
+  const savePinInputs = [0, 1, 2, 3].map((i) => document.getElementById("save-pin-" + i));
+  const savePinPreview = document.getElementById("save-pin-preview");
+  const savePinError = document.getElementById("save-pin-error");
+
   const viewport = document.getElementById("graph-viewport");
   const worldEl = document.getElementById("graph-world");
   const zoneLayer = document.getElementById("zone-layer");
@@ -90,6 +153,9 @@
   let chainStageIdx = 0;
   let chainSlideDir = "";
   let editingZoneColor = ArchFormat.GROUP_COLORS[0];
+  let boardLoadSeq = 0;
+  let activeCatalogPromise = null;
+  let pendingPinCtx = null;
 
   // ---------- 모델 헬퍼 ----------
 
@@ -1558,6 +1624,8 @@
       !zoneModal.classList.contains("hidden") ||
       !chainModal.classList.contains("hidden") ||
       !pasteModal.classList.contains("hidden") ||
+      Boolean(saveModal && !saveModal.classList.contains("hidden")) ||
+      Boolean(pinGate && !pinGate.classList.contains("hidden")) ||
       Boolean(window.UIEditor && window.UIEditor.isOpen())
     );
   }
@@ -2382,15 +2450,514 @@
 
   // ---------- 히스토리 / 저장 / 불러오기 ----------
 
+  function normalizeLineEndings(s) {
+    return String(s == null ? "" : s).replace(/\r\n/g, "\n");
+  }
+
+  function stripTxtExt(name) {
+    return String(name || "").trim().replace(/\.txt$/i, "");
+  }
+
+  function ensureTxtExt(name) {
+    let cleanName = String(name || "")
+      .trim()
+      .replace(/[/\\:*?"<>|]/g, "_");
+    if (cleanName === "") {
+      cleanName = "architecture.txt";
+    }
+    if (!cleanName.toLowerCase().endsWith(".txt")) {
+      cleanName += ".txt";
+    }
+    return cleanName;
+  }
+
+  function isFileProtocol() {
+    return window.location.protocol === "file:";
+  }
+
+  function detectGitHubPagesRepo(repoFromIndex) {
+    const base = {
+      owner: (repoFromIndex && repoFromIndex.owner) || DEFAULT_REPO.owner,
+      name: (repoFromIndex && repoFromIndex.name) || DEFAULT_REPO.name,
+      branch: (repoFromIndex && repoFromIndex.branch) || DEFAULT_REPO.branch,
+      dir: (repoFromIndex && repoFromIndex.dir) || DEFAULT_REPO.dir,
+    };
+    const host = String(window.location.hostname || "").toLowerCase();
+    if (host.endsWith(".github.io")) {
+      const sub = host.slice(0, -".github.io".length);
+      const segs = String(window.location.pathname || "/")
+        .split("/")
+        .filter((s) => s !== "" && s !== "index.html");
+      if (sub) {
+        base.owner = sub;
+      }
+      if (segs.length > 0) {
+        base.name = segs[0];
+      }
+    }
+    return base;
+  }
+
+  function buildHomeUrl() {
+    try {
+      const u = new URL(window.location.href);
+      u.search = "";
+      u.hash = "";
+      return u.toString();
+    } catch (_err) {
+      return "./";
+    }
+  }
+
+  function buildBoardUrl(boardId) {
+    const cleanId = stripTxtExt(boardId);
+    try {
+      const u = new URL(window.location.href);
+      u.search = "";
+      u.hash = "";
+      u.searchParams.set("board", cleanId);
+      return u.toString();
+    } catch (_err) {
+      return "?board=" + encodeURIComponent(cleanId);
+    }
+  }
+
+  function buildLocalUrl() {
+    try {
+      const u = new URL(window.location.href);
+      u.search = "";
+      u.hash = "";
+      u.searchParams.set("local", "1");
+      return u.toString();
+    } catch (_err) {
+      return "?local=1";
+    }
+  }
+
+  function pushRoute(url, replace) {
+    if (window.location.href === url) {
+      return;
+    }
+    try {
+      if (replace) {
+        window.history.replaceState(null, "", url);
+      } else {
+        window.history.pushState(null, "", url);
+      }
+    } catch (_err) {
+      // file:// 또는 제한된 브라우저 컨텍스트에서는 주소창 변경 생략
+    }
+  }
+
+  function draftKeyFor(boardId) {
+    return DRAFT_PREFIX + stripTxtExt(boardId);
+  }
+
+  function readBoardDraft(boardId) {
+    try {
+      const raw = localStorage.getItem(draftKeyFor(boardId));
+      if (!raw) {
+        return null;
+      }
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && typeof parsed.draftText === "string") {
+        return {
+          baseText: typeof parsed.baseText === "string" ? parsed.baseText : "",
+          draftText: parsed.draftText,
+          updatedAt: Number(parsed.updatedAt) || 0,
+        };
+      }
+    } catch (_err) {
+      // 손상된 임시 저장 무시
+    }
+    return null;
+  }
+
+  function writeBoardDraft(boardId, baseText, draftText) {
+    try {
+      const payload = {
+        baseText: baseText || "",
+        draftText: draftText,
+        updatedAt: Date.now(),
+      };
+      localStorage.setItem(draftKeyFor(boardId), JSON.stringify(payload));
+    } catch (_err) {
+      setStatus("브라우저 저장 공간(localStorage) 임시 저장 실패");
+    }
+  }
+
+  function clearBoardDraft(boardId) {
+    try {
+      localStorage.removeItem(draftKeyFor(boardId));
+    } catch (_err) {
+      // 무시
+    }
+  }
+
+  function readMainLocalText() {
+    try {
+      return localStorage.getItem(STORAGE_KEY);
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function extractQuickStatsFromText(text) {
+    const parsed = ArchFormat.parse(text);
+    let chains = 0;
+    let uis = 0;
+    const previewNames = [];
+    for (const n of parsed.nodes) {
+      if (n.is_chain) {
+        chains += 1;
+      }
+      if (n.is_ui) {
+        uis += 1;
+      }
+      if (previewNames.length < 4 && n.name) {
+        previewNames.push(n.name);
+      }
+    }
+    return {
+      stats: {
+        nodes: parsed.nodes.length,
+        groups: parsed.groups.length,
+        chains: chains,
+        uis: uis,
+        edges: parsed.edges.length,
+      },
+      previewNames: previewNames,
+    };
+  }
+
+  function formatRelativeOrDate(ts) {
+    if (!ts) {
+      return "";
+    }
+    try {
+      const d = new Date(ts);
+      if (Number.isNaN(d.getTime())) {
+        return "";
+      }
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      return `${y}-${m}-${day} ${hh}:${mm}`;
+    } catch (_err) {
+      return "";
+    }
+  }
+
+  function setHomeStatus(msg) {
+    if (homeStatusBar) {
+      homeStatusBar.textContent = msg;
+    }
+  }
+
+  function setHomeNotice(msg, isError) {
+    if (!homeNotice) {
+      return;
+    }
+    if (!msg) {
+      homeNotice.textContent = "";
+      homeNotice.classList.add("hidden");
+      homeNotice.classList.remove("is-error");
+      return;
+    }
+    homeNotice.textContent = msg;
+    homeNotice.classList.remove("hidden");
+    homeNotice.classList.toggle("is-error", Boolean(isError));
+  }
+
+  function showBanner(message, actions, isError) {
+    if (!boardBanner || !boardBannerText || !boardBannerActions) {
+      return;
+    }
+    boardBannerText.textContent = message;
+    boardBannerActions.innerHTML = "";
+    for (const act of actions || []) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = act.primary ? "mini-btn tb-primary" : "mini-btn";
+      btn.textContent = act.label;
+      btn.addEventListener("click", act.onClick);
+      boardBannerActions.appendChild(btn);
+    }
+    boardBanner.classList.toggle("is-error", Boolean(isError));
+    boardBanner.classList.remove("hidden");
+  }
+
+  function hideBanner() {
+    if (!boardBanner) {
+      return;
+    }
+    boardBanner.classList.add("hidden");
+    boardBanner.classList.remove("is-error");
+    if (boardBannerText) {
+      boardBannerText.textContent = "";
+    }
+    if (boardBannerActions) {
+      boardBannerActions.innerHTML = "";
+    }
+  }
+
+  function isValidPin(pin) {
+    return ArchFormat.normalizePin(pin) !== null;
+  }
+
+  function boardUnlockKey(boardId) {
+    return BOARD_UNLOCK_PREFIX + stripTxtExt(boardId);
+  }
+
+  function computeBoardPinSignature(boardId, pin) {
+    const norm = ArchFormat.normalizePin(pin);
+    const raw = "archboard-file-pin:" + stripTxtExt(boardId) + ":" + (norm ? norm.join(",") : "");
+    let hash = 2166136261;
+    for (let i = 0; i < raw.length; i++) {
+      hash ^= raw.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(16);
+  }
+
+  function isBoardPinUnlocked(boardId, pin) {
+    const norm = ArchFormat.normalizePin(pin);
+    if (!norm) {
+      return true;
+    }
+    const key = boardUnlockKey(boardId);
+    const sig = computeBoardPinSignature(boardId, norm);
+    try {
+      if (sessionStorage.getItem(key) === sig) {
+        return true;
+      }
+    } catch (_err) {
+      // 무시
+    }
+    try {
+      if (localStorage.getItem(key) === sig) {
+        return true;
+      }
+    } catch (_err) {
+      // 무시
+    }
+    return false;
+  }
+
+  function persistBoardPinUnlock(boardId, pin, remember) {
+    const norm = ArchFormat.normalizePin(pin);
+    if (!norm) {
+      return;
+    }
+    const key = boardUnlockKey(boardId);
+    const sig = computeBoardPinSignature(boardId, norm);
+    try {
+      sessionStorage.setItem(key, sig);
+    } catch (_err) {
+      // 무시
+    }
+    try {
+      if (remember) {
+        localStorage.setItem(key, sig);
+      } else {
+        localStorage.removeItem(key);
+      }
+    } catch (_err) {
+      // 무시
+    }
+  }
+
+  function clearBoardPinUnlock(boardId) {
+    const key = boardUnlockKey(boardId);
+    try {
+      sessionStorage.removeItem(key);
+    } catch (_err) {
+      // 무시
+    }
+    try {
+      localStorage.removeItem(key);
+    } catch (_err) {
+      // 무시
+    }
+  }
+
+  function updateTopBarMeta() {
+    const hasPin = isValidPin(state.boardPin);
+    if (state.currentBoard) {
+      const title = state.currentBoard.title || state.currentBoard.file || state.currentBoard.id;
+      if (boardTitleEl) {
+        boardTitleEl.textContent = title;
+      }
+      if (boardSourceBadge) {
+        boardSourceBadge.classList.remove("hidden");
+        const prefix = hasPin ? "🔒 " : "";
+        if (state.isDirtyFromRemote) {
+          boardSourceBadge.textContent = `${prefix}공유 보드 · 수정됨(로컬)`;
+          boardSourceBadge.className = "board-source-badge is-dirty";
+        } else {
+          boardSourceBadge.textContent = `${prefix}공유 보드`;
+          boardSourceBadge.className = "board-source-badge is-shared";
+        }
+      }
+      if (btnReloadRemote) {
+        btnReloadRemote.classList.remove("hidden");
+      }
+      if (btnLockBoard) {
+        btnLockBoard.classList.toggle("hidden", !hasPin);
+      }
+      if (btnCopyLink) {
+        btnCopyLink.textContent = "공유 링크 복사";
+      }
+      if (state.viewMode === "board") {
+        document.title = `${title} — Archboard`;
+      }
+    } else {
+      const isNamedFile = state.currentFilename && state.currentFilename !== "architecture.txt";
+      const title = isNamedFile ? state.currentFilename : "내 로컬 보드";
+      if (boardTitleEl) {
+        boardTitleEl.textContent = title;
+      }
+      if (boardSourceBadge) {
+        boardSourceBadge.textContent = hasPin ? "🔒 로컬 작업" : "로컬 작업";
+        boardSourceBadge.className = "board-source-badge is-local";
+        boardSourceBadge.classList.remove("hidden");
+      }
+      if (btnReloadRemote) {
+        btnReloadRemote.classList.add("hidden");
+      }
+      if (btnLockBoard) {
+        btnLockBoard.classList.add("hidden");
+      }
+      if (btnCopyLink) {
+        btnCopyLink.textContent = "홈 링크 복사";
+      }
+      if (state.viewMode === "board") {
+        document.title = `${title} — Archboard`;
+      }
+    }
+    if (state.viewMode === "home") {
+      document.title = "Archboard — 공유 홈";
+    }
+  }
+
+  function closeAllEditorModals() {
+    closeMore();
+    if (!editModal.classList.contains("hidden")) {
+      closeEdit();
+    }
+    if (!zoneModal.classList.contains("hidden")) {
+      closeZoneModal();
+    }
+    if (!pasteModal.classList.contains("hidden")) {
+      closePasteModal();
+    }
+    if (saveModal && !saveModal.classList.contains("hidden")) {
+      closeSaveModal();
+    }
+    if (pinGate && !pinGate.classList.contains("hidden")) {
+      closePinModal(false);
+    }
+    if (!chainModal.classList.contains("hidden")) {
+      if (chainDirty && !window.confirm("수정 중인 연쇄노드 내용을 저장하지 않고 나갈까요?")) {
+        return false;
+      }
+      closeChainModal();
+    }
+    if (window.UIEditor && window.UIEditor.isOpen()) {
+      window.UIEditor.close();
+      if (window.UIEditor.isOpen()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function clearInteractionState() {
+    activePointers.clear();
+    panState = null;
+    pinchState = null;
+    dragNodeState = null;
+    wireState = null;
+    clearTapPort();
+    cancelLongPress();
+    closeMore();
+  }
+
+  function findCatalogEntry(boardIdOrFile) {
+    const raw = String(boardIdOrFile || "").trim().replace(/^\/+/, "");
+    const stem = stripTxtExt(raw);
+    for (const item of state.catalog) {
+      if (item.id === raw || item.file === raw || item.id === stem) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  function resolveBoardCandidate(boardIdOrFile) {
+    const existing = findCatalogEntry(boardIdOrFile);
+    if (existing) {
+      return { ...existing };
+    }
+    const raw = String(boardIdOrFile || "").trim().replace(/^\/+/, "");
+    const safeLeaf = raw.split(/[\\/]/).pop() || "";
+    const file = ensureTxtExt(safeLeaf);
+    const id = stripTxtExt(file);
+    return {
+      id: id,
+      file: file,
+      title: id.replace(/[-_]+/g, " ").trim() || id,
+      desc: "",
+      updatedAt: "",
+      stats: null,
+    };
+  }
+
+  function updateGithubLink() {
+    if (!btnHomeGithub) {
+      return;
+    }
+    const r = state.repoInfo || DEFAULT_REPO;
+    if (r.owner && r.name) {
+      const dirPart = r.dir ? `/tree/${encodeURIComponent(r.branch || "main")}/${r.dir}` : "";
+      btnHomeGithub.href = `https://github.com/${encodeURIComponent(r.owner)}/${encodeURIComponent(r.name)}${dirPart}`;
+      btnHomeGithub.classList.remove("hidden");
+    } else {
+      btnHomeGithub.classList.add("hidden");
+    }
+  }
+
   function serializeText(full) {
     const sizes = measureNodeSizes();
     if (!full) {
       return ArchFormat.serializeTop(state.nodes, state.edges, state.groups, sizes);
     }
-    return ArchFormat.serializeFull(state.nodes, state.edges, state.groups, currentView(), sizes);
+    return ArchFormat.serializeFull(state.nodes, state.edges, state.groups, currentView(), sizes, {
+      pin: state.boardPin,
+    });
   }
 
   function saveLocal(text) {
+    if (state.currentBoard) {
+      const normalized = normalizeLineEndings(text);
+      if (state.cleanSnapshot !== null && normalized === state.cleanSnapshot) {
+        clearBoardDraft(state.currentBoard.id);
+        if (state.isDirtyFromRemote) {
+          state.isDirtyFromRemote = false;
+          updateTopBarMeta();
+        }
+        return;
+      }
+      writeBoardDraft(state.currentBoard.id, state.remoteRawText || "", normalized);
+      if (!state.isDirtyFromRemote) {
+        state.isDirtyFromRemote = true;
+        updateTopBarMeta();
+      }
+      return;
+    }
+
     try {
       localStorage.setItem(STORAGE_KEY, text);
     } catch (_err) {
@@ -2413,7 +2980,7 @@
     saveLocal(t);
   }
 
-  function applyText(text, allowEmpty) {
+  function applyText(text, allowEmpty, autoFitIfNoView, opts) {
     const r = ArchFormat.parse(text);
     if (r.nodes.length === 0 && r.groups.length === 0 && !allowEmpty) {
       setStatus("읽을 노드가 없습니다.");
@@ -2425,14 +2992,25 @@
     state.nextId = r.next_id;
     state.nextGroupId = r.next_group_id;
     state.nextUid = r.next_uid;
+    if (opts && opts.syncPin) {
+      state.boardPin = r.pin || null;
+    } else if (r.pin) {
+      state.boardPin = r.pin;
+    }
     state.selectedNodeKey = null;
     state.selectedZoneId = -1;
     state.selectedEdgeIdx = -1;
     rebuild();
     if (r.view) {
       restoreView(r.view);
+    } else if (autoFitIfNoView) {
+      applyTransform();
+      requestAnimationFrame(() => fitView());
     } else {
       applyTransform();
+    }
+    if (state.viewMode === "board") {
+      updateTopBarMeta();
     }
     if (r.warnings.length > 0) {
       setStatus("경고: " + r.warnings.slice(0, 3).join(" / "));
@@ -2443,7 +3021,7 @@
   function undo() {
     if (state.hidx > 0) {
       state.hidx -= 1;
-      applyText(state.history[state.hidx], true);
+      applyText(state.history[state.hidx], true, false, { syncPin: true });
       saveLocal(state.history[state.hidx]);
       setStatus("실행 취소됨");
     }
@@ -2452,17 +3030,18 @@
   function redo() {
     if (state.hidx < state.history.length - 1) {
       state.hidx += 1;
-      applyText(state.history[state.hidx], true);
+      applyText(state.history[state.hidx], true, false, { syncPin: true });
       saveLocal(state.history[state.hidx]);
       setStatus("다시 실행됨");
     }
   }
 
-  async function copyToClipboard(text, okMsg) {
+  async function copyToClipboard(text, okMsg, onStatus) {
+    const report = typeof onStatus === "function" ? onStatus : setStatus;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
-        setStatus(okMsg);
+        report(okMsg);
         return;
       }
     } catch (_err) {
@@ -2476,9 +3055,9 @@
     ta.select();
     try {
       document.execCommand("copy");
-      setStatus(okMsg);
+      report(okMsg);
     } catch (_err) {
-      setStatus("클립보드 복사 실패 (브라우저 권한 확인)");
+      report("클립보드 복사 실패 (브라우저 권한 확인)");
     }
     ta.remove();
   }
@@ -2488,7 +3067,7 @@
       if (navigator.clipboard && navigator.clipboard.readText) {
         const text = await navigator.clipboard.readText();
         if (text && text.trim() !== "") {
-          if (applyText(text, false)) {
+          if (applyText(text, false, true)) {
             commit();
             setStatus("클립보드에서 불러왔습니다.");
           }
@@ -2503,24 +3082,44 @@
     setTimeout(() => pasteTextarea.focus(), 20);
   }
 
-  function downloadTxt() {
+  function downloadTxt(filenameOverride) {
+    const filename = filenameOverride
+      ? ensureTxtExt(filenameOverride)
+      : state.currentBoard
+        ? state.currentBoard.file
+        : ensureTxtExt(state.currentFilename);
     const text = serializeText(true);
     const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "architecture.txt";
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    setStatus("저장됨: architecture.txt");
+    const pinNote = isValidPin(state.boardPin) ? ` (비밀번호 [${state.boardPin.join(", ")}] 포함)` : "";
+    setStatus(`저장됨: ${filename}${pinNote}`);
   }
 
   function resetNew() {
-    if ((state.nodes.length > 0 || state.groups.length > 0) && !window.confirm("현재 보드를 모두 지우고 새로 시작할까요?")) {
+    if (state.currentBoard) {
+      if (!window.confirm("현재 공유 보드에서 나와 빈 로컬 새 보드로 전환할까요? (공유 원본 파일은 변경되지 않습니다)")) {
+        return;
+      }
+      state.currentBoard = null;
+      state.remoteRawText = null;
+      state.cleanSnapshot = null;
+      state.isDirtyFromRemote = false;
+      state.stashedConflictDraft = null;
+      state.currentFilename = "architecture.txt";
+      hideBanner();
+      pushRoute(buildLocalUrl(), false);
+    } else if ((state.nodes.length > 0 || state.groups.length > 0) && !window.confirm("현재 보드를 모두 지우고 새로 시작할까요?")) {
       return;
     }
+
+    state.boardPin = null;
     state.nodes = [];
     state.edges = [];
     state.groups = [];
@@ -2530,13 +3129,881 @@
     state.selectedNodeKey = null;
     state.selectedZoneId = -1;
     state.selectedEdgeIdx = -1;
+    state.history = [];
+    state.hidx = -1;
     rebuild();
     restoreView(null);
     commit();
-    setStatus("새 보드가 생성되었습니다.");
+    updateTopBarMeta();
+    setStatus("새 로컬 보드가 생성되었습니다.");
+  }
+
+  // ---------- 공유 홈 카탈로그 및 라우팅 ----------
+
+  function appendStatPills(metaEl, stats) {
+    if (!stats) {
+      return;
+    }
+    const pills = [];
+    pills.push({ text: `노드 ${stats.nodes || 0}`, cls: "" });
+    if ((stats.groups || 0) > 0) {
+      pills.push({ text: `구역 ${stats.groups}`, cls: "" });
+    }
+    if ((stats.chains || 0) > 0) {
+      pills.push({ text: `연쇄 ${stats.chains}`, cls: "is-chain" });
+    }
+    if ((stats.uis || 0) > 0) {
+      pills.push({ text: `UI ${stats.uis}`, cls: "is-ui" });
+    }
+    if ((stats.edges || 0) > 0) {
+      pills.push({ text: `연결 ${stats.edges}`, cls: "" });
+    }
+    for (const p of pills) {
+      const chip = document.createElement("span");
+      chip.className = p.cls ? `home-stat-pill ${p.cls}` : "home-stat-pill";
+      chip.textContent = p.text;
+      metaEl.appendChild(chip);
+    }
+  }
+
+  function makeSharedCard(entry) {
+    const card = document.createElement("article");
+    card.className = "home-card";
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-label", `${entry.title || entry.file} 보드 열기`);
+
+    const draft = readBoardDraft(entry.id);
+    const hasDraft = Boolean(draft && draft.draftText !== draft.baseText);
+
+    const top = document.createElement("div");
+    top.className = "home-card-top";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "home-card-title-wrap";
+
+    const titleEl = document.createElement("h3");
+    titleEl.className = "home-card-title";
+    titleEl.textContent = entry.title || entry.id;
+
+    const fileEl = document.createElement("span");
+    fileEl.className = "home-card-file";
+    fileEl.textContent = entry.file;
+
+    titleWrap.appendChild(titleEl);
+    titleWrap.appendChild(fileEl);
+    top.appendChild(titleWrap);
+
+    const hasPin = isValidPin(entry.pin);
+    const unlocked = hasPin ? isBoardPinUnlocked(entry.id, entry.pin) : false;
+
+    if (hasPin || hasDraft) {
+      const badgesWrap = document.createElement("div");
+      badgesWrap.className = "home-card-badges";
+      if (hasPin) {
+        const lockBadge = document.createElement("span");
+        lockBadge.className = unlocked ? "home-lock-badge is-unlocked" : "home-lock-badge";
+        lockBadge.textContent = unlocked ? "🔓 해제됨" : "🔒 비밀번호";
+        badgesWrap.appendChild(lockBadge);
+      }
+      if (hasDraft) {
+        const draftBadge = document.createElement("span");
+        draftBadge.className = "home-draft-badge";
+        draftBadge.textContent = "로컬 수정본 있음";
+        badgesWrap.appendChild(draftBadge);
+      }
+      top.appendChild(badgesWrap);
+    }
+    card.appendChild(top);
+
+    const descEl = document.createElement("p");
+    descEl.className = "home-card-desc";
+    descEl.textContent = entry.desc || "공유 아키텍처 보드 파일";
+    card.appendChild(descEl);
+
+    if (entry.stats) {
+      const metaEl = document.createElement("div");
+      metaEl.className = "home-card-meta";
+      appendStatPills(metaEl, entry.stats);
+      card.appendChild(metaEl);
+    }
+
+    const footer = document.createElement("div");
+    footer.className = "home-card-footer";
+
+    const dateEl = document.createElement("span");
+    dateEl.className = "home-card-date";
+    dateEl.textContent = entry.updatedAt ? `업데이트 ${entry.updatedAt}` : "공유 파일";
+    footer.appendChild(dateEl);
+
+    const actions = document.createElement("div");
+    actions.className = "home-card-actions";
+
+    if (hasDraft) {
+      const discardBtn = document.createElement("button");
+      discardBtn.type = "button";
+      discardBtn.className = "mini-btn home-card-btn";
+      discardBtn.textContent = "수정본 삭제";
+      discardBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (!window.confirm(`"${entry.title || entry.file}"의 로컬 임시 수정본을 삭제할까요? (공유 원본은 유지됩니다)`)) {
+          return;
+        }
+        clearBoardDraft(entry.id);
+        renderHome();
+        setHomeStatus(`로컬 임시 수정본이 삭제되었습니다: ${entry.file}`);
+      });
+      actions.appendChild(discardBtn);
+    }
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "mini-btn home-card-btn";
+    copyBtn.textContent = "링크 복사";
+    copyBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const url = buildBoardUrl(entry.id);
+      copyToClipboard(url, `공유 링크가 복사되었습니다: ${entry.file}`, setHomeStatus);
+    });
+    actions.appendChild(copyBtn);
+
+    footer.appendChild(actions);
+    card.appendChild(footer);
+
+    const openAction = () => {
+      openSharedBoard(entry.id, { replace: false });
+    };
+    card.addEventListener("click", openAction);
+    card.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        openAction();
+      }
+    });
+
+    return card;
+  }
+
+  function makeLocalWorkspaceCard() {
+    const saved = readMainLocalText();
+    const info = saved ? extractQuickStatsFromText(saved) : null;
+    const hasContent = Boolean(info && (info.stats.nodes > 0 || info.stats.groups > 0));
+
+    const card = document.createElement("article");
+    card.className = "home-card is-local-card";
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-label", hasContent ? "내 브라우저 로컬 작업 이어하기" : "새 로컬 보드 시작하기");
+
+    const top = document.createElement("div");
+    top.className = "home-card-top";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "home-card-title-wrap";
+
+    const titleEl = document.createElement("h3");
+    titleEl.className = "home-card-title";
+    titleEl.textContent = hasContent ? "브라우저 로컬 작업공간" : "새 로컬 보드 시작하기";
+
+    const fileEl = document.createElement("span");
+    fileEl.className = "home-card-file";
+    fileEl.textContent = "localStorage (이 기기 전용)";
+
+    titleWrap.appendChild(titleEl);
+    titleWrap.appendChild(fileEl);
+    top.appendChild(titleWrap);
+    card.appendChild(top);
+
+    const descEl = document.createElement("p");
+    descEl.className = "home-card-desc";
+    if (hasContent) {
+      const namesText =
+        info.previewNames.length > 0 ? `구성: ${info.previewNames.join(", ")}` : "저장된 로컬 보드";
+      descEl.textContent = `${namesText} — 이 브라우저에 자동 저장된 개인 작업본을 이어서 편집합니다.`;
+    } else {
+      descEl.textContent = "현재 저장된 로컬 보드가 없습니다. 클릭하여 빈 캔버스에서 새 아키텍처를 설계하세요.";
+    }
+    card.appendChild(descEl);
+
+    if (hasContent && info) {
+      const metaEl = document.createElement("div");
+      metaEl.className = "home-card-meta";
+      appendStatPills(metaEl, info.stats);
+      card.appendChild(metaEl);
+    }
+
+    const footer = document.createElement("div");
+    footer.className = "home-card-footer";
+
+    const dateEl = document.createElement("span");
+    dateEl.className = "home-card-date";
+    dateEl.textContent = hasContent ? "이어서 작업" : "빈 보드 열기";
+    footer.appendChild(dateEl);
+
+    const actions = document.createElement("div");
+    actions.className = "home-card-actions";
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "mini-btn home-card-btn tb-primary";
+    openBtn.textContent = hasContent ? "열기" : "새로 시작";
+    openBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openLocalBoard({ replace: false });
+    });
+    actions.appendChild(openBtn);
+    footer.appendChild(actions);
+    card.appendChild(footer);
+
+    const openAction = () => {
+      openLocalBoard({ replace: false });
+    };
+    card.addEventListener("click", openAction);
+    card.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        openAction();
+      }
+    });
+
+    return card;
+  }
+
+  function renderHome() {
+    if (!homeSharedGrid || !homeLocalGrid) {
+      return;
+    }
+    updateGithubLink();
+
+    const q = state.searchQuery.trim().toLowerCase();
+    const filtered = state.catalog.filter((item) => {
+      if (!q) {
+        return true;
+      }
+      const hay = `${item.title || ""} ${item.file || ""} ${item.desc || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    if (homeSharedCount) {
+      if (q && state.catalog.length !== filtered.length) {
+        homeSharedCount.textContent = `${filtered.length} / ${state.catalog.length}개`;
+      } else {
+        homeSharedCount.textContent = `${state.catalog.length}개`;
+      }
+    }
+
+    homeSharedGrid.innerHTML = "";
+    if (state.catalogLoading && !state.catalogLoaded) {
+      const msg = document.createElement("div");
+      msg.className = "home-empty";
+      msg.textContent = "공유 보드 목록을 불러오는 중입니다...";
+      homeSharedGrid.appendChild(msg);
+    } else if (filtered.length === 0) {
+      const msg = document.createElement("div");
+      msg.className = "home-empty";
+      if (state.catalog.length === 0) {
+        msg.textContent = isFileProtocol()
+          ? "로컬 file:// 환경에서는 boards/ 폴더 목록을 자동 열람할 수 없습니다. 상단의 '파일 열기 (.txt)'를 사용하거나 GitHub Pages 링크로 접속하세요."
+          : "boards/ 폴더에 아직 공유된 .txt 파일이 없습니다. 우측 상단 가이드에 따라 첫 파일을 올려보세요.";
+      } else {
+        msg.textContent = `"${state.searchQuery}"와 일치하는 공유 파일이 없습니다.`;
+      }
+      homeSharedGrid.appendChild(msg);
+    } else {
+      for (const entry of filtered) {
+        homeSharedGrid.appendChild(makeSharedCard(entry));
+      }
+    }
+
+    homeLocalGrid.innerHTML = "";
+    homeLocalGrid.appendChild(makeLocalWorkspaceCard());
+  }
+
+  async function loadCatalog(forceRefresh) {
+    if (isFileProtocol()) {
+      state.catalog = [];
+      state.catalogLoaded = true;
+      state.catalogLoading = false;
+      state.catalogError = null;
+      state.repoInfo = detectGitHubPagesRepo(null);
+      updateGithubLink();
+      setHomeNotice(
+        "로컬 파일(file://)로 직접 열었기 때문에 브라우저 보안 정책상 boards/ 목록을 불러올 수 없습니다. GitHub Pages 웹 링크로 접속하거나, '파일 열기 (.txt)'로 파일을 열어주세요.",
+        false
+      );
+      if (state.viewMode === "home") {
+        renderHome();
+      }
+      return state.catalog;
+    }
+
+    if (activeCatalogPromise && !forceRefresh) {
+      return activeCatalogPromise;
+    }
+
+    state.catalogLoading = true;
+    state.catalogError = null;
+    if (state.viewMode === "home" && !state.catalogLoaded) {
+      renderHome();
+    }
+
+    activeCatalogPromise = (async () => {
+      const nextList = [];
+      const byFile = new Map();
+      let indexOk = false;
+      let repoCfg = detectGitHubPagesRepo(null);
+
+      try {
+        const res = await fetch(`${BOARDS_INDEX_URL}?t=${Date.now()}`, { cache: "no-cache" });
+        if (res.ok) {
+          const data = await res.json();
+          repoCfg = detectGitHubPagesRepo(data && data.repo);
+          const rawBoards = Array.isArray(data && data.boards) ? data.boards : [];
+          for (const item of rawBoards) {
+            if (!item || !item.file) {
+              continue;
+            }
+            const file = String(item.file);
+            const id = item.id ? stripTxtExt(item.id) : stripTxtExt(file);
+            const entry = {
+              id: id,
+              file: file,
+              title: item.title || id.replace(/[-_]+/g, " "),
+              desc: item.desc || "",
+              updatedAt: item.updatedAt || "",
+              stats: item.stats || null,
+              pin: ArchFormat.normalizePin(item.pin),
+              downloadUrl: null,
+            };
+            nextList.push(entry);
+            byFile.set(file, entry);
+          }
+          indexOk = true;
+        }
+      } catch (_err) {
+        indexOk = false;
+      }
+
+      // GitHub Pages 환경이면 GitHub Contents API로 boards/ 내 미색인 .txt 파일도 보조 탐색
+      const host = String(window.location.hostname || "").toLowerCase();
+      if (host.endsWith(".github.io") && repoCfg.owner && repoCfg.name) {
+        try {
+          const apiUrl = `https://api.github.com/repos/${encodeURIComponent(repoCfg.owner)}/${encodeURIComponent(
+            repoCfg.name
+          )}/contents/${repoCfg.dir || "boards"}?ref=${encodeURIComponent(repoCfg.branch || "main")}`;
+          const apiRes = await fetch(apiUrl, {
+            headers: { Accept: "application/vnd.github.v3+json" },
+            cache: "no-cache",
+          });
+          if (apiRes.ok) {
+            const items = await apiRes.json();
+            if (Array.isArray(items)) {
+              for (const item of items) {
+                if (!item || item.type !== "file" || typeof item.name !== "string") {
+                  continue;
+                }
+                if (!item.name.toLowerCase().endsWith(".txt")) {
+                  continue;
+                }
+                const existing = byFile.get(item.name);
+                if (existing) {
+                  existing.downloadUrl = item.download_url || null;
+                } else {
+                  const id = stripTxtExt(item.name);
+                  const discovered = {
+                    id: id,
+                    file: item.name,
+                    title: id.replace(/[-_]+/g, " "),
+                    desc: "GitHub boards/ 폴더에서 자동 감지된 공유 파일입니다.",
+                    updatedAt: "",
+                    stats: null,
+                    pin: null,
+                    downloadUrl: item.download_url || null,
+                  };
+                  nextList.push(discovered);
+                  byFile.set(item.name, discovered);
+                }
+              }
+              indexOk = true;
+            }
+          }
+        } catch (_err) {
+          // API 제한·비공개 저장소·오프라인 시 조용히 무시
+        }
+      }
+
+      state.repoInfo = repoCfg;
+      state.catalog = nextList;
+      state.catalogLoaded = true;
+      state.catalogLoading = false;
+
+      if (!indexOk) {
+        state.catalogError = "공유 목록(boards/index.json)을 불러오지 못했습니다. 네트워크 상태 또는 저장소 배포를 확인해 주세요.";
+        setHomeNotice(state.catalogError, true);
+        setHomeStatus("공유 목록 불러오기 실패");
+      } else {
+        setHomeNotice("", false);
+        setHomeStatus(`공유 파일 ${nextList.length}개를 불러왔습니다.`);
+      }
+
+      if (state.currentBoard) {
+        const matched = findCatalogEntry(state.currentBoard.id);
+        if (matched) {
+          state.currentBoard = { ...matched };
+          updateTopBarMeta();
+        }
+      }
+
+      if (state.viewMode === "home") {
+        renderHome();
+      } else {
+        updateGithubLink();
+      }
+      activeCatalogPromise = null;
+      return state.catalog;
+    })();
+
+    return activeCatalogPromise;
+  }
+
+  function showHome(opts) {
+    const options = opts || {};
+    if (!options.fromPopstate && state.viewMode === "board" && !closeAllEditorModals()) {
+      return false;
+    }
+    if (options.fromPopstate) {
+      closeAllEditorModals();
+    }
+
+    boardLoadSeq += 1;
+    clearInteractionState();
+    hideBanner();
+
+    state.viewMode = "home";
+    state.currentBoard = null;
+    state.boardPin = null;
+    state.remoteRawText = null;
+    state.cleanSnapshot = null;
+    state.isDirtyFromRemote = false;
+    state.stashedConflictDraft = null;
+
+    appView.classList.add("hidden");
+    homeView.classList.remove("hidden");
+    document.title = "Archboard — 공유 홈";
+
+    if (!options.fromPopstate) {
+      pushRoute(buildHomeUrl(), Boolean(options.replace));
+    }
+
+    renderHome();
+    if (!state.catalogLoaded && !state.catalogLoading) {
+      loadCatalog(false);
+    }
+    return true;
+  }
+
+  function finalizeSharedBoardLoad(candidate, remoteNorm, requiredPin, options, seq) {
+    if (seq !== boardLoadSeq) {
+      return false;
+    }
+
+    state.viewMode = "board";
+    state.currentBoard = candidate;
+    state.currentFilename = candidate.file;
+    state.remoteRawText = remoteNorm;
+    state.cleanSnapshot = null;
+    state.isDirtyFromRemote = false;
+    state.stashedConflictDraft = null;
+    state.history = [];
+    state.hidx = -1;
+
+    // 숨겨진 DOM에서 크기를 0으로 재지 않도록 먼저 캔버스 화면 표시
+    homeView.classList.add("hidden");
+    appView.classList.remove("hidden");
+    hideBanner();
+
+    if (!options.fromPopstate) {
+      pushRoute(buildBoardUrl(candidate.id), Boolean(options.replace));
+    }
+
+    const draft = options.ignoreDraft ? null : readBoardDraft(candidate.id);
+    let textToLoad = remoteNorm;
+    let isDirty = false;
+    let conflictDraftText = null;
+
+    if (draft && draft.draftText !== remoteNorm) {
+      if (draft.baseText === remoteNorm) {
+        textToLoad = draft.draftText;
+        isDirty = true;
+      } else {
+        textToLoad = remoteNorm;
+        isDirty = false;
+        conflictDraftText = draft.draftText;
+      }
+    } else if (draft && draft.draftText === remoteNorm) {
+      clearBoardDraft(candidate.id);
+    }
+
+    applyText(textToLoad, true, true, { syncPin: true });
+    if (!state.boardPin && requiredPin) {
+      state.boardPin = requiredPin;
+    }
+    const initialSerialized = serializeText(true);
+    state.history = [initialSerialized];
+    state.hidx = 0;
+    state.cleanSnapshot = isDirty ? null : initialSerialized;
+    state.isDirtyFromRemote = isDirty;
+    state.stashedConflictDraft = conflictDraftText;
+    updateTopBarMeta();
+
+    if (conflictDraftText) {
+      const savedTime = formatRelativeOrDate(draft.updatedAt);
+      const timeHint = savedTime ? ` (${savedTime} 저장)` : "";
+      showBanner(
+        `공유 원본 파일이 저장소에서 새로 업데이트되어 최신 원본을 열었습니다. 이 기기에 남아있던 이전 로컬 수정본${timeHint}을 복구하거나 버릴 수 있습니다.`,
+        [
+          {
+            label: "이전 로컬 수정본 복구",
+            primary: true,
+            onClick: () => {
+              if (!state.stashedConflictDraft) {
+                return;
+              }
+              const restored = state.stashedConflictDraft;
+              state.stashedConflictDraft = null;
+              hideBanner();
+              applyText(restored, true, true, { syncPin: true });
+              state.cleanSnapshot = null;
+              state.isDirtyFromRemote = true;
+              const ser = serializeText(true);
+              state.history = [ser];
+              state.hidx = 0;
+              writeBoardDraft(state.currentBoard.id, state.remoteRawText || "", ser);
+              updateTopBarMeta();
+              setStatus("이전 로컬 수정본을 복구했습니다.");
+            },
+          },
+          {
+            label: "이전 수정본 버리기",
+            onClick: () => {
+              state.stashedConflictDraft = null;
+              clearBoardDraft(state.currentBoard.id);
+              hideBanner();
+              setStatus("이전 로컬 수정본을 삭제하고 최신 공유 원본을 유지합니다.");
+            },
+          },
+        ],
+        false
+      );
+      setStatus(`최신 공유 원본 불러옴: ${candidate.file}`);
+    } else if (isDirty) {
+      setStatus(`로컬 임시 수정본 이어서 열람 중 (${candidate.file}) · 원본 복원은 ⋯ 메뉴`);
+    } else {
+      setStatus(`공유 보드 열람 중: ${candidate.file}`);
+    }
+    return true;
+  }
+
+  async function openSharedBoard(boardIdOrFile, opts) {
+    const options = opts || {};
+    if (!options.fromPopstate && state.viewMode === "board" && !closeAllEditorModals()) {
+      return false;
+    }
+    if (options.fromPopstate) {
+      closeAllEditorModals();
+    }
+
+    const seq = ++boardLoadSeq;
+    clearInteractionState();
+
+    let candidate = resolveBoardCandidate(boardIdOrFile);
+
+    // 1. 카탈로그에서 이미 비밀번호가 확인되고 아직 잠금 해제되지 않은 파일이면 열람 전 즉시 입력 모달 표시
+    if (candidate.pin && !isBoardPinUnlocked(candidate.id, candidate.pin)) {
+      openPinModal({
+        boardId: candidate.id,
+        title: candidate.title || candidate.file,
+        file: candidate.file,
+        requiredPin: candidate.pin,
+        onSuccess: () => {
+          openSharedBoard(boardIdOrFile, opts);
+        },
+        onCancel: () => {
+          if (homeView.classList.contains("hidden")) {
+            showHome({ replace: appView.classList.contains("hidden") });
+          } else {
+            setHomeStatus("열람이 취소되었습니다.");
+          }
+        },
+      });
+      return false;
+    }
+
+    if (isFileProtocol()) {
+      state.viewMode = "board";
+      state.currentBoard = candidate;
+      state.currentFilename = candidate.file;
+      state.boardPin = candidate.pin || null;
+      state.nodes = [];
+      state.edges = [];
+      state.groups = [];
+      state.history = [];
+      state.hidx = -1;
+      homeView.classList.add("hidden");
+      appView.classList.remove("hidden");
+      hideBanner();
+      rebuild();
+      restoreView(null);
+      updateTopBarMeta();
+      showBanner(
+        "로컬 파일(file://) 환경에서는 공유 보드(.txt)를 네트워크로 불러올 수 없습니다. GitHub Pages 링크에서 열거나 '불러오기 (.txt)'를 사용해 주세요.",
+        [
+          {
+            label: "← 홈으로",
+            onClick: () => showHome({ replace: false }),
+          },
+        ],
+        true
+      );
+      setStatus("file:// 환경에서는 공유 파일을 불러올 수 없습니다.");
+      return false;
+    }
+
+    if (state.viewMode === "home") {
+      setHomeStatus(`공유 보드 확인 중: ${candidate.file}...`);
+    }
+
+    let rawText = null;
+    let fetchError = "";
+
+    try {
+      const url = `${BOARDS_DIR}${encodeURIComponent(candidate.file)}?t=${Date.now()}`;
+      const res = await fetch(url, { cache: "no-cache" });
+      if (res.ok) {
+        const txt = await res.text();
+        if (!/^\s*<!doctype html/i.test(txt) && !/^\s*<html/i.test(txt)) {
+          rawText = txt;
+        } else {
+          fetchError = "파일을 찾을 수 없습니다 (HTML 응답).";
+        }
+      } else {
+        fetchError = `HTTP ${res.status}`;
+      }
+    } catch (err) {
+      fetchError = err && err.message ? err.message : "네트워크 오류";
+    }
+
+    if (seq !== boardLoadSeq) {
+      return false;
+    }
+
+    // index.json / GitHub API 보조 URL이 뒤늦게 준비된 경우 재시도
+    if (rawText === null && activeCatalogPromise) {
+      try {
+        await activeCatalogPromise;
+      } catch (_err) {
+        // 무시
+      }
+      if (seq !== boardLoadSeq) {
+        return false;
+      }
+      candidate = resolveBoardCandidate(boardIdOrFile);
+      if (candidate.downloadUrl) {
+        try {
+          const fallbackRes = await fetch(candidate.downloadUrl, { cache: "no-cache" });
+          if (fallbackRes.ok) {
+            rawText = await fallbackRes.text();
+            fetchError = "";
+          }
+        } catch (_err) {
+          // 무시
+        }
+      }
+    }
+
+    if (seq !== boardLoadSeq) {
+      return false;
+    }
+
+    if (rawText === null) {
+      state.viewMode = "board";
+      state.currentBoard = candidate;
+      state.currentFilename = candidate.file;
+      state.boardPin = null;
+      state.nodes = [];
+      state.edges = [];
+      state.groups = [];
+      state.history = [];
+      state.hidx = -1;
+      homeView.classList.add("hidden");
+      appView.classList.remove("hidden");
+      rebuild();
+      restoreView(null);
+      updateTopBarMeta();
+      if (!options.fromPopstate) {
+        pushRoute(buildBoardUrl(candidate.id), Boolean(options.replace));
+      }
+      showBanner(
+        `공유 파일 "${candidate.file}"을(를) 불러오지 못했습니다 (${fetchError || "알 수 없는 오류"}). 파일 이름이나 저장소 반영 여부를 확인하세요.`,
+        [
+          {
+            label: "← 홈으로",
+            onClick: () => showHome({ replace: false }),
+          },
+          {
+            label: "다시 시도",
+            primary: true,
+            onClick: () => openSharedBoard(candidate.id, { replace: true, ignoreDraft: options.ignoreDraft }),
+          },
+        ],
+        true
+      );
+      setStatus(`불러오기 실패: ${candidate.file}`);
+      return false;
+    }
+
+    const remoteNorm = normalizeLineEndings(rawText);
+    const peek = ArchFormat.parse(remoteNorm);
+    const requiredPin = peek.pin || candidate.pin || null;
+
+    // 2. 직접 링크(?board=...) 진입이나 index.json 미반영 파일도 .txt 내 PIN 확인 전에는 내용을 표시하지 않음
+    if (requiredPin && !isBoardPinUnlocked(candidate.id, requiredPin)) {
+      openPinModal({
+        boardId: candidate.id,
+        title: candidate.title || candidate.file,
+        file: candidate.file,
+        requiredPin: requiredPin,
+        onSuccess: () => {
+          finalizeSharedBoardLoad(candidate, remoteNorm, requiredPin, options, seq);
+        },
+        onCancel: () => {
+          if (homeView.classList.contains("hidden")) {
+            showHome({ replace: appView.classList.contains("hidden") });
+          } else {
+            setHomeStatus("열람이 취소되었습니다.");
+          }
+        },
+      });
+      return false;
+    }
+
+    return finalizeSharedBoardLoad(candidate, remoteNorm, requiredPin, options, seq);
+  }
+
+  function openLocalBoard(opts) {
+    const options = opts || {};
+    if (!options.fromPopstate && state.viewMode === "board" && !closeAllEditorModals()) {
+      return false;
+    }
+    if (options.fromPopstate) {
+      closeAllEditorModals();
+    }
+
+    if (options.startEmpty) {
+      const existing = readMainLocalText();
+      if (existing) {
+        const info = extractQuickStatsFromText(existing);
+        if (info.stats.nodes > 0 || info.stats.groups > 0) {
+          if (!window.confirm("브라우저에 저장된 기존 로컬 작업 내용을 비우고 새 보드를 시작할까요?")) {
+            return false;
+          }
+        }
+      }
+    }
+
+    boardLoadSeq += 1;
+    clearInteractionState();
+    hideBanner();
+
+    state.viewMode = "board";
+    state.currentBoard = null;
+    state.boardPin = null;
+    state.remoteRawText = null;
+    state.cleanSnapshot = null;
+    state.isDirtyFromRemote = false;
+    state.stashedConflictDraft = null;
+    state.currentFilename = options.filename ? ensureTxtExt(options.filename) : "architecture.txt";
+    state.history = [];
+    state.hidx = -1;
+
+    homeView.classList.add("hidden");
+    appView.classList.remove("hidden");
+
+    if (!options.fromPopstate) {
+      pushRoute(buildLocalUrl(), Boolean(options.replace));
+    }
+
+    if (options.startEmpty) {
+      state.nodes = [];
+      state.edges = [];
+      state.groups = [];
+      state.nextId = 1;
+      state.nextGroupId = 1;
+      state.nextUid = 1;
+      state.selectedNodeKey = null;
+      state.selectedZoneId = -1;
+      state.selectedEdgeIdx = -1;
+      rebuild();
+      restoreView(null);
+      commit();
+      updateTopBarMeta();
+      setStatus("새 로컬 보드가 시작되었습니다.");
+      return true;
+    }
+
+    if (typeof options.initialText === "string") {
+      const ok = applyText(options.initialText, true, true, { syncPin: true });
+      if (ok) {
+        commit();
+        updateTopBarMeta();
+        setStatus(`로컬에서 열람 중: ${state.currentFilename}`);
+        return true;
+      }
+    }
+
+    const saved = readMainLocalText();
+    if (saved) {
+      applyText(saved, true, true, { syncPin: true });
+      setStatus("브라우저 로컬 작업공간을 불러왔습니다.");
+    } else {
+      state.nodes = [];
+      state.edges = [];
+      state.groups = [];
+      state.nextId = 1;
+      state.nextGroupId = 1;
+      state.nextUid = 1;
+      rebuild();
+      restoreView(null);
+      setStatus(DEFAULT_STATUS);
+    }
+    commit();
+    updateTopBarMeta();
+    return true;
   }
 
   // ---------- 버튼 및 단축키 바인딩 ----------
+
+  btnHome.addEventListener("click", () => {
+    showHome({ replace: false });
+  });
+
+  document.getElementById("btn-home-new").addEventListener("click", () => {
+    openLocalBoard({ startEmpty: true, replace: false });
+  });
+
+  document.getElementById("btn-home-open-file").addEventListener("click", () => {
+    fileInput.value = "";
+    fileInput.click();
+  });
+
+  document.getElementById("btn-home-refresh").addEventListener("click", () => {
+    setHomeStatus("공유 파일 목록을 새로고침하는 중...");
+    loadCatalog(true);
+  });
+
+  homeSearch.addEventListener("input", () => {
+    state.searchQuery = homeSearch.value;
+    renderHome();
+  });
 
   document.getElementById("btn-add-node").addEventListener("click", addNode);
   document.getElementById("btn-add-group").addEventListener("click", addGroup);
@@ -2565,6 +4032,43 @@
     btnMore.setAttribute("aria-expanded", "false");
   }
 
+  btnCopyLink.addEventListener("click", () => {
+    closeMore();
+    if (state.currentBoard) {
+      copyToClipboard(buildBoardUrl(state.currentBoard.id), "이 공유 보드의 링크가 복사되었습니다.");
+    } else {
+      copyToClipboard(buildHomeUrl(), "공유 홈페이지 링크가 복사되었습니다.");
+    }
+  });
+
+  btnReloadRemote.addEventListener("click", () => {
+    closeMore();
+    if (!state.currentBoard) {
+      return;
+    }
+    if (
+      state.isDirtyFromRemote &&
+      !window.confirm("로컬에서 수정한 내용을 버리고 GitHub 공유 원본 파일을 다시 불러올까요?")
+    ) {
+      return;
+    }
+    clearBoardDraft(state.currentBoard.id);
+    openSharedBoard(state.currentBoard.id, { replace: true, ignoreDraft: true });
+  });
+
+  btnLockBoard.addEventListener("click", () => {
+    closeMore();
+    if (!state.currentBoard || !isValidPin(state.boardPin)) {
+      return;
+    }
+    if (!closeAllEditorModals()) {
+      return;
+    }
+    clearBoardPinUnlock(state.currentBoard.id);
+    showHome({ replace: false });
+    setHomeStatus("해당 공유 파일이 다시 잠금 상태로 전환되었습니다.");
+  });
+
   document.getElementById("btn-copy-full").addEventListener("click", () => {
     closeMore();
     copyToClipboard(serializeText(true), "전체 복사됨 (레이아웃 포함, 백업/공유용).");
@@ -2579,7 +4083,7 @@
   });
   document.getElementById("btn-save").addEventListener("click", () => {
     closeMore();
-    downloadTxt();
+    openSaveModal();
   });
   document.getElementById("btn-load").addEventListener("click", () => {
     closeMore();
@@ -2602,7 +4106,16 @@
     }
     const reader = new FileReader();
     reader.onload = () => {
-      if (applyText(String(reader.result || ""), false)) {
+      const content = String(reader.result || "");
+      if (state.viewMode === "home") {
+        openLocalBoard({ initialText: content, filename: file.name, replace: false });
+        return;
+      }
+      if (applyText(content, false, true)) {
+        if (!state.currentBoard) {
+          state.currentFilename = ensureTxtExt(file.name);
+          updateTopBarMeta();
+        }
         commit();
         setStatus("불러옴: " + file.name);
       }
@@ -2718,7 +4231,7 @@
   document.getElementById("btn-paste-apply").addEventListener("click", () => {
     const txt = pasteTextarea.value;
     closePasteModal();
-    if (applyText(txt, false)) {
+    if (applyText(txt, false, true)) {
       commit();
       setStatus("텍스트에서 불러왔습니다.");
     }
@@ -2731,6 +4244,31 @@
 
   // 키보드 단축키
   window.addEventListener("keydown", (ev) => {
+    if (pinGate && !pinGate.classList.contains("hidden")) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closePinModal(true);
+      }
+      return;
+    }
+
+    if (saveModal && !saveModal.classList.contains("hidden")) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeSaveModal();
+      }
+      return;
+    }
+
+    if (state.viewMode !== "board") {
+      if (ev.key === "Escape" && document.activeElement === homeSearch && homeSearch.value !== "") {
+        homeSearch.value = "";
+        state.searchQuery = "";
+        renderHome();
+      }
+      return;
+    }
+
     if (window.UIEditor && window.UIEditor.isOpen()) {
       if (window.UIEditor.handleKeyDown(ev)) {
         return;
@@ -2830,21 +4368,474 @@
     }
   });
 
+  // ---------- 파일별 비밀번호 잠금 해제 및 저장 모달 ----------
+
+  function clearPinErrorState() {
+    if (pinError) {
+      pinError.textContent = "";
+      pinError.classList.add("hidden");
+    }
+    for (const inp of pinDigitInputs) {
+      if (inp) {
+        inp.classList.remove("is-error");
+      }
+    }
+  }
+
+  function isSingleDigitTuple(arr) {
+    return Array.isArray(arr) && arr.length === 4 && arr.every((n) => Number.isInteger(n) && n >= 0 && n <= 9);
+  }
+
+  function openPinModal(ctx) {
+    pendingPinCtx = ctx;
+    clearPinErrorState();
+    const singleDigit = isSingleDigitTuple(ctx && ctx.requiredPin);
+    for (const inp of pinDigitInputs) {
+      if (inp) {
+        inp.value = "";
+        if (singleDigit) {
+          inp.setAttribute("maxlength", "1");
+        } else {
+          inp.removeAttribute("maxlength");
+        }
+      }
+    }
+    if (pinGateTitle) {
+      pinGateTitle.textContent = (ctx && ctx.title) || "공유 파일 잠금";
+    }
+    if (pinGateSubtitle) {
+      const fileTag = ctx && ctx.file ? `${ctx.file} · ` : "";
+      pinGateSubtitle.textContent = `${fileTag}열람 비밀번호 4자리를 입력하세요.`;
+    }
+    if (pinGate) {
+      pinGate.classList.remove("hidden");
+    }
+    setTimeout(() => {
+      if (pinDigitInputs[0]) {
+        pinDigitInputs[0].focus();
+      }
+    }, 20);
+  }
+
+  function closePinModal(runCancel) {
+    const ctx = pendingPinCtx;
+    pendingPinCtx = null;
+    if (pinGate) {
+      blurInside(pinGate);
+      pinGate.classList.add("hidden");
+    }
+    clearPinErrorState();
+    for (const inp of pinDigitInputs) {
+      if (inp) {
+        inp.value = "";
+      }
+    }
+    if (runCancel && ctx && typeof ctx.onCancel === "function") {
+      ctx.onCancel();
+    }
+  }
+
+  function verifyPinInput() {
+    if (!pendingPinCtx || !isValidPin(pendingPinCtx.requiredPin)) {
+      closePinModal(false);
+      return true;
+    }
+    let validFormat = true;
+    const entered = [];
+    for (let i = 0; i < 4; i++) {
+      const inp = pinDigitInputs[i];
+      const v = inp ? inp.value.trim() : "";
+      if (!/^-?\d+$/.test(v)) {
+        validFormat = false;
+        break;
+      }
+      entered.push(Number(v));
+    }
+
+    const expected = pendingPinCtx.requiredPin;
+    const matched = validFormat && entered.every((num, idx) => num === expected[idx]);
+    if (matched) {
+      const ctx = pendingPinCtx;
+      persistBoardPinUnlock(ctx.boardId, expected, Boolean(pinRemember && pinRemember.checked));
+      closePinModal(false);
+      if (typeof ctx.onSuccess === "function") {
+        ctx.onSuccess();
+      }
+      return true;
+    }
+
+    if (pinError) {
+      pinError.textContent = "비밀번호가 올바르지 않습니다.";
+      pinError.classList.remove("hidden");
+    }
+    for (const inp of pinDigitInputs) {
+      if (inp) {
+        inp.classList.add("is-error");
+        inp.value = "";
+      }
+    }
+    if (pinInputsWrap) {
+      pinInputsWrap.classList.remove("is-shake");
+      void pinInputsWrap.offsetWidth;
+      pinInputsWrap.classList.add("is-shake");
+    }
+    if (pinDigitInputs[0]) {
+      pinDigitInputs[0].focus();
+    }
+    return false;
+  }
+
+  function bindPinGate() {
+    if (btnPinCancel) {
+      btnPinCancel.addEventListener("click", () => closePinModal(true));
+    }
+    if (pinGate) {
+      pinGate.addEventListener("click", (ev) => {
+        if (ev.target === pinGate) {
+          closePinModal(true);
+        }
+      });
+    }
+    if (!pinForm) {
+      return;
+    }
+
+    pinDigitInputs.forEach((inp, idx) => {
+      if (!inp) {
+        return;
+      }
+
+      inp.addEventListener("input", () => {
+        clearPinErrorState();
+        const singleDigit = !pendingPinCtx || isSingleDigitTuple(pendingPinCtx.requiredPin);
+        if (singleDigit) {
+          const digits = inp.value.replace(/\D/g, "");
+          inp.value = digits.length > 0 ? digits.slice(-1) : "";
+          if (inp.value !== "") {
+            if (idx < 3 && pinDigitInputs[idx + 1]) {
+              pinDigitInputs[idx + 1].focus();
+              pinDigitInputs[idx + 1].select();
+            } else if (idx === 3 && pinDigitInputs.every((el) => el && el.value.trim() !== "")) {
+              verifyPinInput();
+            }
+          }
+        }
+      });
+
+      inp.addEventListener("keydown", (ev) => {
+        const singleDigit = !pendingPinCtx || isSingleDigitTuple(pendingPinCtx.requiredPin);
+        if (ev.key === "Backspace" && inp.value === "" && idx > 0 && pinDigitInputs[idx - 1]) {
+          ev.preventDefault();
+          pinDigitInputs[idx - 1].value = "";
+          pinDigitInputs[idx - 1].focus();
+          clearPinErrorState();
+        } else if (ev.key === "ArrowLeft" && idx > 0 && (inp.selectionStart === 0 || !singleDigit)) {
+          ev.preventDefault();
+          if (pinDigitInputs[idx - 1]) {
+            pinDigitInputs[idx - 1].focus();
+          }
+        } else if (ev.key === "ArrowRight" && idx < 3 && (inp.selectionStart === inp.value.length || !singleDigit)) {
+          ev.preventDefault();
+          if (pinDigitInputs[idx + 1]) {
+            pinDigitInputs[idx + 1].focus();
+          }
+        }
+      });
+
+      inp.addEventListener("paste", (ev) => {
+        const singleDigit = !pendingPinCtx || isSingleDigitTuple(pendingPinCtx.requiredPin);
+        if (!singleDigit) {
+          return;
+        }
+        const text = ev.clipboardData ? ev.clipboardData.getData("text") : "";
+        const digits = String(text || "").replace(/\D/g, "");
+        if (!digits) {
+          return;
+        }
+        ev.preventDefault();
+        clearPinErrorState();
+        const startIdx = digits.length >= 4 ? 0 : idx;
+        for (let k = 0; k < digits.length && startIdx + k < 4; k++) {
+          if (pinDigitInputs[startIdx + k]) {
+            pinDigitInputs[startIdx + k].value = digits[k];
+          }
+        }
+        const nextIdx = Math.min(3, startIdx + digits.length);
+        if (pinDigitInputs.every((el) => el && el.value.trim() !== "")) {
+          verifyPinInput();
+        } else if (pinDigitInputs[nextIdx]) {
+          pinDigitInputs[nextIdx].focus();
+        }
+      });
+    });
+
+    pinForm.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      verifyPinInput();
+    });
+  }
+
+  function clearSavePinError() {
+    if (savePinError) {
+      savePinError.textContent = "";
+      savePinError.classList.add("hidden");
+    }
+    for (const inp of savePinInputs) {
+      if (inp) {
+        inp.classList.remove("is-error");
+      }
+    }
+  }
+
+  function readSavePinInputs() {
+    const vals = [];
+    for (let i = 0; i < 4; i++) {
+      const inp = savePinInputs[i];
+      const raw = inp ? inp.value.trim() : "";
+      if (!/^-?\d+$/.test(raw)) {
+        return { ok: false, invalidIdx: i, pin: null };
+      }
+      vals.push(Number(raw));
+    }
+    return { ok: true, invalidIdx: -1, pin: vals };
+  }
+
+  function updateSavePinPreview() {
+    if (!savePinPreview || !savePinEnabled) {
+      return;
+    }
+    if (!savePinEnabled.checked) {
+      savePinPreview.textContent = "";
+      return;
+    }
+    const res = readSavePinInputs();
+    if (res.ok) {
+      savePinPreview.textContent = `등록될 배열: [${res.pin.join(", ")}]`;
+    } else {
+      savePinPreview.textContent = "등록될 배열: 정수 4칸을 모두 입력하세요";
+    }
+  }
+
+  function openSaveModal() {
+    if (!saveModal || !saveFilenameInput) {
+      downloadTxt();
+      return;
+    }
+    const defaultName = state.currentBoard ? state.currentBoard.file : ensureTxtExt(state.currentFilename);
+    saveFilenameInput.value = defaultName;
+
+    const existingPin = ArchFormat.normalizePin(state.boardPin);
+    const singleDigit = !existingPin || isSingleDigitTuple(existingPin);
+    if (savePinEnabled) {
+      savePinEnabled.checked = Boolean(existingPin);
+    }
+    if (savePinFields) {
+      savePinFields.classList.toggle("hidden", !existingPin);
+    }
+    for (let i = 0; i < 4; i++) {
+      const inp = savePinInputs[i];
+      if (!inp) {
+        continue;
+      }
+      inp.value = existingPin ? String(existingPin[i]) : "";
+      if (singleDigit) {
+        inp.setAttribute("maxlength", "1");
+      } else {
+        inp.removeAttribute("maxlength");
+      }
+    }
+    clearSavePinError();
+    updateSavePinPreview();
+    saveModal.classList.remove("hidden");
+    setTimeout(() => {
+      saveFilenameInput.focus();
+      saveFilenameInput.select();
+    }, 20);
+  }
+
+  function closeSaveModal() {
+    if (!saveModal) {
+      return;
+    }
+    blurInside(saveModal);
+    saveModal.classList.add("hidden");
+    clearSavePinError();
+  }
+
+  function confirmSaveModal() {
+    const filename = ensureTxtExt(saveFilenameInput ? saveFilenameInput.value : "");
+    let nextPin = null;
+
+    if (savePinEnabled && savePinEnabled.checked) {
+      const res = readSavePinInputs();
+      if (!res.ok) {
+        if (savePinError) {
+          savePinError.textContent = "열람 비밀번호 정수 4칸을 모두 입력하세요.";
+          savePinError.classList.remove("hidden");
+        }
+        for (let i = 0; i < 4; i++) {
+          const inp = savePinInputs[i];
+          if (inp && !/^-?\d+$/.test(inp.value.trim())) {
+            inp.classList.add("is-error");
+          }
+        }
+        if (savePinInputs[res.invalidIdx]) {
+          savePinInputs[res.invalidIdx].focus();
+        }
+        return;
+      }
+      nextPin = res.pin;
+    }
+
+    const prevPinStr = JSON.stringify(ArchFormat.normalizePin(state.boardPin));
+    const nextPinStr = JSON.stringify(nextPin);
+    const pinChanged = prevPinStr !== nextPinStr;
+
+    state.boardPin = nextPin;
+    if (!state.currentBoard) {
+      state.currentFilename = filename;
+    }
+    if (pinChanged) {
+      commit();
+      if (state.currentBoard && nextPin) {
+        persistBoardPinUnlock(state.currentBoard.id, nextPin, true);
+      }
+    }
+    updateTopBarMeta();
+    closeSaveModal();
+    downloadTxt(filename);
+  }
+
+  function bindSaveModal() {
+    if (!saveModal || !saveForm) {
+      return;
+    }
+    document.getElementById("btn-save-close").addEventListener("click", closeSaveModal);
+    document.getElementById("btn-save-cancel").addEventListener("click", closeSaveModal);
+    saveModal.addEventListener("click", (ev) => {
+      if (ev.target === saveModal) {
+        closeSaveModal();
+      }
+    });
+
+    if (savePinEnabled) {
+      savePinEnabled.addEventListener("change", () => {
+        const enabled = savePinEnabled.checked;
+        if (savePinFields) {
+          savePinFields.classList.toggle("hidden", !enabled);
+        }
+        clearSavePinError();
+        updateSavePinPreview();
+        if (enabled && savePinInputs[0]) {
+          setTimeout(() => savePinInputs[0].focus(), 20);
+        }
+      });
+    }
+
+    savePinInputs.forEach((inp, idx) => {
+      if (!inp) {
+        return;
+      }
+      inp.addEventListener("input", () => {
+        clearSavePinError();
+        if (inp.hasAttribute("maxlength")) {
+          const digits = inp.value.replace(/\D/g, "");
+          inp.value = digits.length > 0 ? digits.slice(-1) : "";
+          if (inp.value !== "" && idx < 3 && savePinInputs[idx + 1]) {
+            savePinInputs[idx + 1].focus();
+            savePinInputs[idx + 1].select();
+          }
+        }
+        updateSavePinPreview();
+      });
+
+      inp.addEventListener("keydown", (ev) => {
+        if (ev.key === "Backspace" && inp.value === "" && idx > 0 && savePinInputs[idx - 1]) {
+          ev.preventDefault();
+          savePinInputs[idx - 1].value = "";
+          savePinInputs[idx - 1].focus();
+          clearSavePinError();
+          updateSavePinPreview();
+        } else if (ev.key === "ArrowLeft" && idx > 0 && inp.selectionStart === 0) {
+          ev.preventDefault();
+          if (savePinInputs[idx - 1]) {
+            savePinInputs[idx - 1].focus();
+          }
+        } else if (ev.key === "ArrowRight" && idx < 3 && inp.selectionStart === inp.value.length) {
+          ev.preventDefault();
+          if (savePinInputs[idx + 1]) {
+            savePinInputs[idx + 1].focus();
+          }
+        }
+      });
+
+      inp.addEventListener("paste", (ev) => {
+        if (!inp.hasAttribute("maxlength")) {
+          return;
+        }
+        const text = ev.clipboardData ? ev.clipboardData.getData("text") : "";
+        const digits = String(text || "").replace(/\D/g, "");
+        if (!digits) {
+          return;
+        }
+        ev.preventDefault();
+        clearSavePinError();
+        const startIdx = digits.length >= 4 ? 0 : idx;
+        for (let k = 0; k < digits.length && startIdx + k < 4; k++) {
+          if (savePinInputs[startIdx + k]) {
+            savePinInputs[startIdx + k].value = digits[k];
+          }
+        }
+        updateSavePinPreview();
+        const nextIdx = Math.min(3, startIdx + digits.length);
+        if (savePinInputs[nextIdx]) {
+          savePinInputs[nextIdx].focus();
+        }
+      });
+    });
+
+    saveForm.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      confirmSaveModal();
+    });
+  }
+
   // ---------- 초기화 ----------
 
-  (function init() {
-    let saved = null;
+  function handleRouteFromLocation(opts) {
+    let boardParam = "";
+    let localParam = "";
     try {
-      saved = localStorage.getItem(STORAGE_KEY);
+      const params = new URLSearchParams(window.location.search);
+      boardParam = (params.get("board") || "").trim();
+      localParam = (params.get("local") || "").trim();
     } catch (_err) {
-      saved = null;
+      boardParam = "";
+      localParam = "";
     }
-    if (saved) {
-      applyText(saved, true);
+
+    if (boardParam !== "") {
+      if (!state.catalogLoaded && !state.catalogLoading) {
+        loadCatalog(false);
+      }
+      openSharedBoard(boardParam, opts);
+    } else if (localParam === "1" || localParam.toLowerCase() === "true") {
+      if (!state.catalogLoaded && !state.catalogLoading) {
+        loadCatalog(false);
+      }
+      openLocalBoard(opts);
     } else {
-      rebuild();
-      restoreView(null);
+      showHome(opts);
     }
-    commit();
+  }
+
+  window.addEventListener("popstate", () => {
+    handleRouteFromLocation({ fromPopstate: true, replace: true });
+  });
+
+  (function init() {
+    bindPinGate();
+    bindSaveModal();
+    handleRouteFromLocation({ replace: true });
   })();
 })();

@@ -1,0 +1,26 @@
+{
+    "version":  1,
+    "repo":  {
+                 "owner":  "meshgamja",
+                 "name":  "ArchCanvas",
+                 "branch":  "main",
+                 "dir":  "boards"
+             },
+    "updatedAt":  "2026-12-05T17:59:05Z",
+    "boards":  [
+                   {
+                       "id":  "sample-architecture",
+                       "file":  "sample-architecture.txt",
+                       "title":  "Archboard 공유 워크플로우 샘플",
+                       "desc":  "공유 홈페이지에서 누구나 열어볼 수 있는 예시 설계 보드입니다.",
+                       "updatedAt":  "2026-12-06",
+                       "stats":  {
+                                     "nodes":  5,
+                                     "groups":  2,
+                                     "chains":  1,
+                                     "uis":  1,
+                                     "edges":  5
+                                 }
+                   }
+               ]
+}

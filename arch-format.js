@@ -22,6 +22,28 @@
   }
 
   /**
+   * Normalize an optional 4-integer PIN array [n0, n1, n2, n3], or return null.
+   */
+  function normalizePin(pin) {
+    if (!Array.isArray(pin) || pin.length !== 4) {
+      return null;
+    }
+    const out = [];
+    for (let i = 0; i < 4; i++) {
+      const raw = pin[i];
+      if (raw === null || raw === undefined || typeof raw === "boolean" || String(raw).trim() === "") {
+        return null;
+      }
+      const num = Number(raw);
+      if (!Number.isInteger(num)) {
+        return null;
+      }
+      out.push(num);
+    }
+    return out;
+  }
+
+  /**
    * Create a default 16:9 720p UI screen specification.
    */
   function makeDefaultUiScreen() {
@@ -651,7 +673,7 @@
   /**
    * Serialize structure plus GUI layout JSON below the cut line.
    */
-  function serializeFull(nodes, edges, groups, view, nodeSizes) {
+  function serializeFull(nodes, edges, groups, view, nodeSizes, meta) {
     const grpList = Array.isArray(groups) ? groups : [];
     let vwObj = view;
     if (!Array.isArray(groups) && groups && typeof groups === "object") {
@@ -678,6 +700,10 @@
       };
     }
     const layout = { nodes: layNodes, groups: layGroups, views: vw };
+    const normPin = meta && meta.pin ? normalizePin(meta.pin) : null;
+    if (normPin) {
+      layout.pin = normPin;
+    }
     return serializeTop(nodes, edges, grpList, nodeSizes) + "\n\n" + CUT + "\n" + JSON.stringify(layout);
   }
 
@@ -1682,6 +1708,8 @@
       }
     }
 
+    const pin = normalizePin(layout.pin);
+
     return {
       nodes: nodes,
       edges: edges,
@@ -1690,6 +1718,7 @@
       next_group_id: groups.length + 1,
       next_uid: uidCounter[0],
       view: view,
+      pin: pin,
       warnings: warnings,
     };
   }
@@ -1705,6 +1734,7 @@
     UI_ELEMENT_COLORS: UI_ELEMENT_COLORS,
     UI_AREA_ROLES: UI_AREA_ROLES,
     normalizeGroupColor: normalizeGroupColor,
+    normalizePin: normalizePin,
     makeDefaultUiScreen: makeDefaultUiScreen,
     normalizeUiAreaTree: normalizeUiAreaTree,
     normalizeUiElement: normalizeUiElement,
